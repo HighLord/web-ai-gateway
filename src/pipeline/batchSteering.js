@@ -17,6 +17,18 @@ export function addSteering(sessionId, note) {
   return true;
 }
 
+/** Registers a job run by an adapter that batches by itself, so dashboard steering still reaches it. */
+export function trackJob(sessionId, steeringEnabled) {
+  if (jobs.has(sessionId)) return { takeNotes: () => [], progress() {}, done() {} };
+  const job = { notes: [], steeringEnabled, current: 0, total: 1, startedAt: new Date().toISOString() };
+  jobs.set(sessionId, job);
+  return {
+    takeNotes: () => job.notes.splice(0),
+    progress: (index, total) => { job.current = index; job.total = total; },
+    done: () => jobs.delete(sessionId),
+  };
+}
+
 export function listJobs() {
   return [...jobs.entries()].map(([sessionId, job]) => ({
     sessionId,

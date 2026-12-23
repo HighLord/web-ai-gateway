@@ -158,6 +158,7 @@ export function decodeAnthropic(body) {
     model: body.model,
     stream: body.stream === true,
     includeUsage: true,
+    maxTokens: body.max_tokens,
     reasoning: body.thinking?.type === 'enabled',
     responseFormat: null,
     system: textOf(body.system),

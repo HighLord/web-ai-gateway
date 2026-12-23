@@ -119,6 +119,10 @@ function assertProviderOptions(name, config) {
   if (config.gatewayUrl !== undefined && !/^wss?:\/\//.test(config.gatewayUrl)) {
     throw new ConfigError(`${name}: gatewayUrl must start with wss:// (or ws:// for a local test server)`);
   }
+  for (const [key, value] of Object.entries(config)) {
+    if (!key.endsWith('Pattern') || typeof value !== 'string') continue;
+    try { new RegExp(value); } catch { throw new ConfigError(`${name}: ${key} is not a valid regular expression`); }
+  }
   for (const [modeId, mode] of Object.entries(config.modes ?? {})) {
     if (typeof mode?.tone !== 'string' || !mode.tone) throw new ConfigError(`${name}: modes.${modeId}.tone must be a non-empty string`);
     if (mode.timeoutMs !== undefined && !(Number.isInteger(mode.timeoutMs) && mode.timeoutMs > 0)) {

@@ -1,46 +1,62 @@
 // Detection and bookkeeping for Google AI Mode's "You've hit your AI Mode limit.
-// Come back at 5:17 AM MST to continue" notice. Patterns are fixed (no process.env);
-// locale-specific text belongs in configs/googleai.json later if needed.
+// Come back at 5:17 AM MST to continue" notice.
 
-const LIMIT_REGEX = /hit your AI Mode limit|come back at\s+[^\n]{0,30}to continue/i;
-const SESSION_REGEX = /^(?:your )?session (?:has )?timed out\b.{0,120}$/i;
+// Regex source, case-insensitive. Override with LIMIT_PATTERN if your locale differs.
+let env = {};
+let LIMIT_PATTERN =
+  env.LIMIT_PATTERN || "hit your AI Mode limit|come back at\\s+[^\\n]{0,30}to continue";
 
-/** Used when the notice has no parseable reset time. */
-export const FALLBACK_PAUSE_MS = 60 * 60 * 1000;
-/** Extra wait after the announced reset time, so the first retry is not too early. */
-export const PAUSE_BUFFER_MS = 60 * 1000;
+// Used when the notice has no parseable reset time.
+export let FALLBACK_PAUSE_MS = readMs('LIMIT_FALLBACK_PAUSE_MS', 60 * 60 * 1000);
+// Extra wait after the announced reset time, so the first retry is not too early.
+export let PAUSE_BUFFER_MS = readMs('LIMIT_PAUSE_BUFFER_MS', 60 * 1000);
 
+function readMs(name, fallback) {
+  const parsed = Number.parseInt(env[name] ?? '', 10);
+
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+
+// Offsets from UTC in minutes. Add more with LIMIT_TZ_OFFSETS="WAT=60,IST=330".
 const TZ_OFFSETS_MIN = {
   UTC: 0, GMT: 0, Z: 0,
   EST: -300, EDT: -240, CST: -360, CDT: -300,
   MST: -420, MDT: -360, PST: -480, PDT: -420,
   AKST: -540, AKDT: -480, HST: -600,
   WET: 0, WEST: 60, CET: 60, CEST: 120, EET: 120, EEST: 180,
-  WAT: 60, CAT: 120, EAT: 180, IST: 330, JST: 540, AEST: 600, AEDT: 660,
+  WAT: 60, CAT: 120, EAT: 180, IST: 330, JST: 540, AEST: 600, AEDT: 660
 };
+
+
+// "Your session timed out. Refreshing the page should fix that." Override with SESSION_EXPIRED_PATTERN.
 
 /** True when the text is (or consists of) the session-expired notice. Only pass reply-sized text. */
 export function isSessionExpiredText(text) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return value.length > 0 && value.length < 300 && SESSION_REGEX.test(value);
+
+  return value.length > 0 && value.length < 300 && sessionRegex.test(value);
 }
 
 export class SessionExpiredError extends Error {
   constructor(notice) {
     super('');
+
     this.name = 'SessionExpiredError';
-    this.code = 'session_expired';
     this.notice = String(notice ?? '').replace(/\s+/g, ' ').trim();
     this.message =
-      'Google AI Mode session expired. Sign in to Google in the persistent profile at data/browser/google/ ' +
-      `(headless: false). Google said: "${this.notice}"`;
+      'Google AI Mode session expired. The wrapper already retried with a fresh tab. ' +
+      'Wait about 30 seconds and try again; if it keeps happening, sign in to Google again ' +
+      '(INCOGNITO=false, HEADLESS=false) or restart the wrapper. ' +
+      `Google said: "${this.notice}"`;
   }
 }
 
 /** True when the text is (or consists of) the limit notice. Only pass reply-sized text. */
 export function isLimitText(text) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return value.length > 0 && value.length < 300 && LIMIT_REGEX.test(value);
+
+  return value.length > 0 && value.length < 300 && limitRegex.test(value);
 }
 
 /**
@@ -49,13 +65,19 @@ export function isLimitText(text) {
  */
 export function parseResetTime(text, now = Date.now()) {
   const match = /come back at\s+(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*([A-Za-z]{1,5})?/i.exec(String(text ?? ''));
-  if (!match) return null;
+
+  if (!match) {
+    return null;
+  }
 
   let hours = Number.parseInt(match[1], 10);
   const minutes = Number.parseInt(match[2] ?? '0', 10);
   const meridiem = match[3]?.toUpperCase();
   const offset = TZ_OFFSETS_MIN[(match[4] ?? '').toUpperCase()];
-  if (offset === undefined || minutes > 59) return null;
+
+  if (offset === undefined || minutes > 59) {
+    return null;
+  }
 
   if (meridiem) {
     if (hours < 1 || hours > 12) return null;
@@ -64,11 +86,16 @@ export function parseResetTime(text, now = Date.now()) {
     return null;
   }
 
+  // "Today" as seen in the announced time zone.
   const zoned = new Date(now + offset * 60000);
   let target =
     Date.UTC(zoned.getUTCFullYear(), zoned.getUTCMonth(), zoned.getUTCDate(), hours, minutes) -
     offset * 60000;
-  if (target <= now) target += 24 * 60 * 60 * 1000;
+
+  if (target <= now) {
+    target += 24 * 60 * 60 * 1000;
+  }
+
   return target;
 }
 
@@ -80,9 +107,10 @@ export class UsageLimitError extends Error {
   constructor(notice, now = Date.now()) {
     const parsed = parseResetTime(notice, now);
     const resetAt = (parsed ?? now + FALLBACK_PAUSE_MS) + (parsed ? PAUSE_BUFFER_MS : 0);
+
     super('');
+
     this.name = 'UsageLimitError';
-    this.code = 'usage_limit_reached';
     this.notice = String(notice ?? '').replace(/\s+/g, ' ').trim();
     this.resetAt = resetAt;
     this.resetTimeKnown = parsed !== null;
@@ -96,11 +124,46 @@ export class UsageLimitError extends Error {
 
   describe(now = Date.now()) {
     const minutes = Math.ceil((this.resetAt - now) / 60000);
+
     return (
-      `Google AI Mode usage limit reached. Do not retry until ` +
+      `Google AI Mode usage limit reached. STOP sending requests and do not retry until ` +
       `${new Date(this.resetAt).toISOString()} (about ${minutes} min from now` +
       `${this.resetTimeKnown ? '' : ', estimated because Google gave no readable reset time'}). ` +
       `Google said: "${this.notice}"`
     );
   }
 }
+
+let limitRegex;
+let sessionRegex;
+
+export function configureLimits(next = {}) {
+  env = next;
+  FALLBACK_PAUSE_MS = readMs('LIMIT_FALLBACK_PAUSE_MS', 60 * 60 * 1000);
+  PAUSE_BUFFER_MS = readMs('LIMIT_PAUSE_BUFFER_MS', 60 * 1000);
+  LIMIT_PATTERN = env.LIMIT_PATTERN || "hit your AI Mode limit|come back at\\s+[^\\n]{0,30}to continue";
+
+try {
+  limitRegex = new RegExp(LIMIT_PATTERN, 'i');
+} catch {
+  limitRegex = /hit your AI Mode limit/i;
+}
+for (const pair of (env.LIMIT_TZ_OFFSETS || '').split(',')) {
+  const [name, minutes] = pair.split('=').map((part) => part.trim());
+  const parsed = Number.parseInt(minutes, 10);
+
+  if (name && Number.isFinite(parsed)) {
+    TZ_OFFSETS_MIN[name.toUpperCase()] = parsed;
+  }
+}
+
+try {
+  sessionRegex = new RegExp(
+    env.SESSION_EXPIRED_PATTERN || '^(?:your )?session (?:has )?timed out\\b.{0,120}$',
+    'i'
+  );
+} catch {
+  sessionRegex = /session timed out/i;
+}
+}
+configureLimits();

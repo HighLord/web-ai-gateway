@@ -68,7 +68,7 @@ function toProviderError(error, prompt) {
  */
 export class GoogleAdapter extends BaseAdapter {
   constructor({ ask, playwrightInstalled } = {}) {
-    super('googleai', { nativeStreaming: false, reasoning: 'none', maxConcurrency: 1 });
+    super('googleai', { nativeStreaming: false, reasoning: 'none', maxConcurrency: 1, managesPipeline: true });
     this._ask = ask;
     this._playwrightInstalled = playwrightInstalled ?? (process.env.NODE_TEST_CONTEXT ? false : isPlaywrightInstalled());
     this.lastError = null;
@@ -90,7 +90,7 @@ export class GoogleAdapter extends BaseAdapter {
     return { state: 'unavailable', detail: 'Playwright is not installed.', action: INSTALL_ACTION };
   }
 
-  async complete(request, _hooks = {}, signal) {
+  async complete(request, hooks = {}, signal) {
     if (signal?.aborted) {
       const error = signal.reason instanceof Error ? signal.reason : new Error('Aborted');
       if (!error.name || error.name === 'Error') error.name = 'AbortError';
@@ -102,7 +102,21 @@ export class GoogleAdapter extends BaseAdapter {
 
     const prompt = request.prompt ?? '';
     try {
-      const result = await (this._ask ?? browserAsk)({ prompt, config: request.config ?? {}, signal });
+      const canonical = request.canonical ?? {};
+      let streamedInterim = false;
+      const result = await (this._ask ?? browserAsk)({
+        prompt,
+        config: request.config ?? {},
+        signal,
+        messages: canonical.messages?.map((message) => ({ role: message.role, content: message.text })) ?? null,
+        tools: canonical.tools ?? [],
+        systemPrompt: request.systemPrompt ?? '',
+        externalNotes: request.externalNotes,
+        onProgress: request.onProgress,
+        onInterim: canonical.stream && hooks.onText ? (text) => { streamedInterim = true; hooks.onText(text); } : null,
+      });
+      // Once anything has been streamed, the gateway expects the answer through the same hook.
+      if (streamedInterim) hooks.onText(result?.text ?? '');
       this.lastError = null;
       return { text: result?.text ?? '' };
     } catch (error) {

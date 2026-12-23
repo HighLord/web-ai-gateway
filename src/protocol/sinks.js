@@ -99,6 +99,7 @@ function createOpenAIStream(res, { exposeReasoning, includeUsage }) {
   return {
     get started() { return state.started; },
     begin(context) { state.context = context; },
+    heartbeat() { start(); chunk({}); },
     reasoning(delta) { if (exposeReasoning) { start(); chunk({ reasoning_content: delta }); } },
     text(delta) { start(); chunk({ content: delta }); },
     toolCall(call) {
@@ -167,6 +168,7 @@ function createAnthropicStream(res, { exposeReasoning }) {
   return {
     get started() { return state.started; },
     begin(context) { state.context = context; },
+    heartbeat() { if (state.started) emit('ping'); else start(); },
     reasoning(delta) {
       if (!exposeReasoning) return;
       const index = ensureBlock('thinking', { type: 'thinking', thinking: '', signature: '' });

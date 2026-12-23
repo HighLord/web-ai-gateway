@@ -110,7 +110,7 @@ function findOpener(buffer) {
  * Once a call has been seen, any following prose is discarded: the model must stop after calling, so
  * anything after it would be an invented tool result.
  */
-export function createToolCallParser({ toolNames = null, maxCalls = Infinity } = {}) {
+export function createToolCallParser({ toolNames = null, maxCalls = Infinity, keepText = false } = {}) {
   const known = toolNames ? new Map(toolNames.map((name) => [name.toLowerCase(), name])) : null;
   let buffer = '';
   let inBlock = null;
@@ -123,7 +123,7 @@ export function createToolCallParser({ toolNames = null, maxCalls = Infinity } =
   };
 
   const emitText = (out, text) => {
-    if (text && callsSeen === 0) out.push({ type: 'text', text });
+    if (text && (keepText || callsSeen === 0)) out.push({ type: 'text', text });
   };
 
   const finishBlock = (out, opener, body, closed) => {
@@ -373,7 +373,7 @@ function renderTranscript(messages, budget, caps) {
  * instructions: the proxy owner's own instructions, editable in the web settings. The ONLY prose
  *               guidance injected by this proxy; when empty, nothing is injected.
  */
-export function renderPrompt({ system = '', instructions = '', messages, tools = [], toolChoice = 'auto', responseFormat = null, budget = Infinity }) {
+export function renderPrompt({ system = '', instructions = '', messages, tools = [], toolChoice = 'auto', responseFormat = null, budget = Infinity, maxToolResultChars }) {
   if (!Array.isArray(messages) || messages.length === 0) throw new Error('messages must not be empty');
   const unlimited = !Number.isFinite(budget);
   const limit = unlimited ? Infinity : Math.max(MIN_BUDGET_CHARS, budget);
@@ -414,6 +414,7 @@ export function renderPrompt({ system = '', instructions = '', messages, tools =
   const caps = unlimited
     ? { firstMessage: Infinity, user: Infinity, assistant: Infinity, toolResult: Infinity, callArguments: Infinity }
     : capsFor(limit);
+  if (maxToolResultChars > 0) caps.toolResult = Math.min(caps.toolResult, maxToolResultChars);
   const transcript = renderTranscript(messages, unlimited ? Infinity : Math.max(300, remaining), caps);
   sections.push(`CONVERSATION SO FAR:\n${transcript.text}`);
   sections.push(FOOTER);

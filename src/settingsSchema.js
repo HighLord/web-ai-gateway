@@ -1,5 +1,7 @@
 /** Field catalog for the dashboard. Values live in config.json / configs/*.json. */
 
+import { googleSchemaGroups } from './adapters/googleai/settings.js';
+
 const SCOPE_OPTIONS = [
   { value: 'inherit', label: 'Use shared setting' },
   { value: 'shared', label: 'Shared file / folder' },
@@ -64,6 +66,9 @@ const QUEUE_GROUP = {
   ],
 };
 
+// The answer limit and reasoning toggle are replaced by Google's own groups.
+const QUEUE_GROUP_GOOGLE = { ...QUEUE_GROUP, fields: QUEUE_GROUP.fields.filter((field) => !['turnTimeoutMs', 'exposeReasoning'].includes(field.path)) };
+
 const PROMPT_GROUP = {
   id: 'prompt',
   title: 'System prompt',
@@ -113,40 +118,7 @@ export const PROVIDER_PAGES = {
   },
   googleai: {
     title: 'Google AI Mode',
-    groups: [
-      QUEUE_GROUP,
-      PROMPT_GROUP,
-      {
-        id: 'google-browser',
-        title: 'Browser',
-        open: true,
-        groups: [
-          {
-            id: 'google-session',
-            title: 'Session',
-            fields: [
-              { path: 'headless', type: 'toggle', label: 'Headless', help: 'Off shows Chrome so you can sign in and solve CAPTCHAs.' },
-              { path: 'aimodeUrl', type: 'text', label: 'AI Mode URL' },
-              { path: 'browserChannel', type: 'select', label: 'Browser channel', options: ['chrome', 'chrome-beta', 'msedge', 'chromium'].map((value) => ({ value, label: value })) },
-              { path: 'locale', type: 'text', label: 'Locale' },
-              { path: 'timezone', type: 'text', label: 'Timezone' },
-            ],
-          },
-          {
-            id: 'google-cookies',
-            title: 'Cookies',
-            fields: [
-              { path: 'deleteNidCookie', type: 'toggle', label: 'Delete NID cookie', help: 'Removes Google’s NID tracking cookie before each API chat. Same as DELETE_NID_COOKIE in the original wrapper.' },
-              { path: 'nidResetEveryChats', type: 'number', label: 'NID reset every N chats', min: 1, help: 'Used with New thread in same tab.' },
-              { path: 'newThreadInSameTab', type: 'toggle', label: 'New thread in same tab' },
-              { path: 'keepBrowserOnLimit', type: 'toggle', label: 'Keep browser on usage limit' },
-              { path: 'refreshOnSessionTimeout', type: 'toggle', label: 'Refresh on session timeout' },
-            ],
-          },
-        ],
-      },
-      CHUNK_GROUP,
-    ],
+    groups: [QUEUE_GROUP_GOOGLE, PROMPT_GROUP, ...googleSchemaGroups()],
   },
   metaai: {
     title: 'Meta AI',

@@ -21,6 +21,6 @@
     "openai": "^7.80.0"
   },
   "optionalDependencies": {
-    "playwright": "^1.60.0"
+    "playwright": "^1.66.1"
   }
 }

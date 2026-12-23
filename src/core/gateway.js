@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { resolveModel, pipelineOptions } from '../router.js';
 import { ProviderError } from '../errors.js';
 import { splitPrompt, wrapPart } from '../pipeline/promptChunker.js';
-import { runBatch } from '../pipeline/batchSteering.js';
+import { runBatch, trackJob } from '../pipeline/batchSteering.js';
 import { renderPrompt, createToolCallParser, estimateTokens } from '../protocol/tools.js';
 import { composeInstructions, gatherWorkspace } from '../workspace.js';
 
@@ -14,6 +14,20 @@ const isAbort = (error) => error?.name === 'AbortError' || error?.code === 'ABOR
 /** Words with their trailing whitespace; used to replay a buffered answer as a stream. */
 const replayPieces = (text) => text.match(/\S+\s*|\s+/g) ?? [];
 
+/** Replays a finished answer, paced when the provider config asks for it. */
+async function replay(answer, config, stream, signal, push) {
+  const pieces = replayPieces(answer);
+  const size = stream ? Math.max(1, Number(config.streamWordsPerChunk) || 1) : 1;
+  const chunks = Math.ceil(pieces.length / size);
+  const delay = stream && chunks > 0
+    ? Math.min(Number(config.streamChunkDelayMs) || 0, (Number(config.streamMaxDurationMs) || Infinity) / chunks)
+    : 0;
+  for (let i = 0; i < pieces.length && !signal?.aborted; i += size) {
+    push(pieces.slice(i, i + size).join(''));
+    if (delay >= 1) await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
+
 /**
  * Resolves the model and renders the single prompt the provider will receive.
  * Shared by chat requests and token counting so both see exactly the same text.
@@ -21,9 +35,12 @@ const replayPieces = (text) => text.match(/\S+\s*|\s+/g) ?? [];
 export function prepareRequest(state, request, { dataDir } = {}) {
   const target = resolveModel(state, request.model);
   const workspace = dataDir ? gatherWorkspace(dataDir, target.provider, state.global, target.config) : { memory: '', skills: '' };
+  // "if_missing": the saved prompts apply only when the client sends no system prompt of its own.
+  const skipSaved = target.config.instructionsMode === 'if_missing' && String(request.system ?? '').trim() !== '';
+  const systemPrompt = skipSaved ? '' : [state.global.instructions, target.config.instructions].filter(Boolean).join('\n\n').slice(0, 8000);
   const instructions = composeInstructions({
-    globalInstructions: state.global.instructions ?? '',
-    providerInstructions: target.config.instructions ?? '',
+    globalInstructions: skipSaved ? '' : state.global.instructions ?? '',
+    providerInstructions: skipSaved ? '' : target.config.instructions ?? '',
     memoryText: workspace.memory,
     skillsText: workspace.skills,
   });
@@ -36,8 +53,9 @@ export function prepareRequest(state, request, { dataDir } = {}) {
     toolChoice: request.toolChoice,
     responseFormat: request.responseFormat,
     budget,
+    maxToolResultChars: target.config.maxToolResultChars,
   });
-  return { target, prompt, stats, inputTokens: estimateTokens(prompt.length) };
+  return { target, prompt, systemPrompt, stats, inputTokens: estimateTokens(prompt.length) };
 }
 
 function limitsFor(target, adapter) {
@@ -65,18 +83,29 @@ export async function runCompletion({ state, adapters, limiters, secrets, activi
 
     sink.begin({ model: target.id, sessionId: activeSessionId, fallbackFrom: target.fallbackFrom, inputTokens: prepared.inputTokens });
 
+    // Claude Code's one-token startup probe: answer it here instead of opening a browser.
+    if (target.config.answerProbes && request.maxTokens === 1) {
+      sink.text('.');
+      sink.finish({ kind: 'stop', outputTokens: 1 });
+      return;
+    }
+
+    const managed = adapter.capabilities.managesPipeline === true;
     const pipeline = pipelineOptions(state, target.provider);
-    const rawParts = splitPrompt(prepared.prompt, pipeline.chunking);
+    const rawParts = splitPrompt(prepared.prompt, managed ? {} : pipeline.chunking);
     const wrappedParts = rawParts.map((part, index) => wrapPart(part, index, rawParts.length, pipeline.chunking));
     const providerModel = target.config.models.find((model) => model.id === target.id);
     const wantsReasoning = request.reasoning === true || target.config.exposeReasoning === true;
     const toolNames = request.toolChoice === 'none' ? [] : request.tools.map((tool) => tool.name);
 
-    const parser = createToolCallParser({ toolNames });
+    const parser = createToolCallParser({ toolNames, keepText: target.config.toolKeepText });
     let outputChars = 0;
     let toolCallCount = 0;
     let producedOutput = false;
     let streamedByAdapter = false;
+    let tracked = null;
+    const held = [];
+    const dropTextWithCalls = target.config.toolKeepText === false && toolNames.length > 0;
 
     const emit = (events) => {
       for (const event of events) {
@@ -111,20 +140,41 @@ export async function runCompletion({ state, adapters, limiters, secrets, activi
         secrets: secrets.get(target.provider),
         canonical: request,
         wantsReasoning,
+        systemPrompt: prepared.systemPrompt,
+        externalNotes: tracked?.takeNotes,
+        onProgress: tracked?.progress,
       }, hooks, signal);
 
       const answer = typeof result === 'string' ? result : String(result?.text ?? '');
       if (isFinal && !streamedByAdapter && answer) {
         // The provider could not stream: replay the finished answer in word-sized pieces.
-        for (const piece of replayPieces(answer)) emit(parser.push(piece));
+        await replay(answer, target.config, request.stream, signal, (piece) => {
+          const events = parser.push(piece);
+          if (dropTextWithCalls) held.push(...events);
+          else emit(events);
+        });
       }
       return answer;
     };
 
-    const limiter = limiters.forProvider(target.provider, limitsFor(target, adapter));
-    await limiter.run(() => runBatch(activeSessionId, wrappedParts, askProvider, { ...pipeline.batchSteering, ackPattern: pipeline.chunking.ackPattern }));
+    const run = () => runBatch(activeSessionId, wrappedParts, askProvider, { ...pipeline.batchSteering, ackPattern: pipeline.chunking.ackPattern });
+    const heartbeatMs = request.stream ? Number(target.config.streamHeartbeatMs) || 0 : 0;
+    const heartbeat = heartbeatMs > 0 ? setInterval(() => sink.heartbeat?.(), heartbeatMs) : null;
+    try {
+      if (managed) {
+        tracked = trackJob(activeSessionId, pipeline.batchSteering.enabled !== false);
+        await run();
+      } else {
+        await limiters.forProvider(target.provider, limitsFor(target, adapter)).run(run);
+      }
+    } finally {
+      clearInterval(heartbeat);
+      tracked?.done();
+    }
 
-    emit(parser.end());
+    const rest = [...held, ...parser.end()];
+    const called = dropTextWithCalls && (toolCallCount > 0 || rest.some((event) => event.type !== 'text'));
+    emit(called ? rest.filter((event) => event.type !== 'text') : rest);
     if (!producedOutput) throw new ProviderError('empty_answer', `${target.provider} returned an empty answer`, { provider: target.provider });
 
     outputTokens = estimateTokens(outputChars);
