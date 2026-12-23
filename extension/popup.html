@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Webapps AI Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>Webapps AI Bridge</h1>
+    <span id="version" class="muted"></span>
+  </header>
+
+  <section id="pairing" aria-live="polite">
+    <p id="pairingText"></p>
+    <div id="pendingActions" hidden>
+      <button id="approve" type="button" class="primary">Approve</button>
+      <button id="dismiss" type="button">Dismiss</button>
+    </div>
+    <a id="openDashboard" href="http://127.0.0.1:8089/" target="_blank" rel="noopener">Open dashboard</a>
+  </section>
+
+  <ul id="providers" aria-label="Providers"></ul>
+
+  <details>
+    <summary>Advanced</summary>
+    <label for="serverUrl">Server URL</label>
+    <input id="serverUrl" type="text" autocomplete="off" placeholder="http://127.0.0.1:8089">
+    <label for="extensionToken">Extension token</label>
+    <input id="extensionToken" type="password" autocomplete="off" placeholder="Leave empty to keep the paired token">
+    <button id="save" type="button">Save and sync</button>
+  </details>
+  <p id="message" class="muted" role="status"></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

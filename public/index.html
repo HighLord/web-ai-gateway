@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Webapps AI</title>
+  <script>
+    try {
+      var t = localStorage.getItem('webappsai.theme');
+      var dark = t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches) || (t !== 'light' && t !== 'dark' && matchMedia('(prefers-color-scheme: dark)').matches);
+      if (t === 'light') dark = false;
+      if (t === 'dark') dark = true;
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="shell">
+    <aside id="sidebar" aria-label="Menu">
+      <div class="brand">
+        <strong>Webapps AI</strong>
+        <span id="meta">loading…</span>
+      </div>
+      <details class="card menu-card" open>
+        <summary>Menu</summary>
+        <nav aria-label="Sections">
+          <button type="button" class="nav-item" data-view="overview" aria-current="page">Overview</button>
+          <button type="button" class="nav-item" data-view="playground">Playground</button>
+          <details class="sub" open>
+            <summary>Models</summary>
+            <div class="body" id="nav-providers"></div>
+          </details>
+          <details class="sub" open>
+            <summary>System</summary>
+            <div class="body">
+              <button type="button" class="nav-item" data-view="models">Routing</button>
+              <button type="button" class="nav-item" data-view="settings">Server</button>
+              <button type="button" class="nav-item" data-view="workspace">Memory</button>
+              <button type="button" class="nav-item" data-view="activity">Activity</button>
+            </div>
+          </details>
+        </nav>
+      </details>
+      <div class="rail-foot">
+        <label class="switch">
+          <span>Dark mode</span>
+          <input id="theme" type="checkbox" role="switch">
+        </label>
+        <p id="extension-status" class="muted"></p>
+      </div>
+    </aside>
+
+    <div class="main">
+      <p id="banner" class="banner" role="status"></p>
+      <main id="main">
+        <section id="view-overview" class="view" aria-label="Overview">
+          <header class="page-head">
+            <button type="button" id="menu-toggle" class="ghost" aria-label="Open menu">Menu</button>
+            <h1>Overview</h1>
+            <button type="button" id="test-all">Test all providers</button>
+          </header>
+          <div id="providers" class="card-grid"></div>
+          <div id="test-all-results" class="card" hidden></div>
+          <article class="card" id="extension-card">
+            <h2>Browser extension</h2>
+            <p class="muted">Load unpacked from the project’s <code>extension/</code> folder, then keep this dashboard open. Pairing is automatic on 127.0.0.1:8089. If the popup still asks for a token, copy the one below into <strong>Advanced → Extension token</strong>.</p>
+            <div class="row">
+              <button type="button" id="show-token">Show extension token</button>
+              <button type="button" id="copy-token" hidden>Copy</button>
+            </div>
+            <label>Extension token
+              <input id="extension-token" type="text" readonly placeholder="Click Show extension token">
+            </label>
+          </article>
+          <article class="card">
+            <h2>Client URLs</h2>
+            <p class="muted">Point an SDK at this process. The default model is whatever you pick under Routing.</p>
+            <label>OpenAI
+              <textarea id="url-openai" rows="5" readonly></textarea>
+            </label>
+            <label>Anthropic / Claude Code
+              <textarea id="url-anthropic" rows="2" readonly></textarea>
+            </label>
+          </article>
+        </section>
+
+        <section id="view-playground" class="view" hidden aria-label="Playground">
+          <header class="page-head">
+            <h1>Playground</h1>
+          </header>
+          <form id="playground-form" class="split">
+            <article class="card stack">
+              <label>Model <select id="playground-model"></select></label>
+              <label>API
+                <select id="playground-dialect">
+                  <option value="openai">OpenAI /v1/chat/completions</option>
+                  <option value="anthropic">Anthropic /v1/messages</option>
+                </select>
+              </label>
+              <label class="switch"><span>Stream</span><input id="playground-stream" type="checkbox" role="switch" checked></label>
+              <label class="switch"><span>Request reasoning</span><input id="playground-reasoning" type="checkbox" role="switch"></label>
+              <label>System prompt <textarea id="playground-system" rows="3" placeholder="optional"></textarea></label>
+              <label>Message <textarea id="playground-input" rows="6" required></textarea></label>
+              <button type="submit" id="playground-send">Send</button>
+            </article>
+            <article class="card stack">
+              <p id="playground-meta" class="muted"></p>
+              <pre id="playground-output" class="output" aria-live="polite"></pre>
+              <label>Copy as curl <textarea id="playground-curl" rows="6" readonly></textarea></label>
+            </article>
+          </form>
+        </section>
+
+        <section id="view-provider" class="view" hidden aria-label="Provider settings">
+          <header class="page-head">
+            <h1 id="provider-title">Provider</h1>
+            <button type="button" id="provider-test">Test</button>
+          </header>
+          <p id="provider-status" class="test-result" hidden></p>
+          <form id="provider-form" class="stack"></form>
+        </section>
+
+        <section id="view-models" class="view" hidden aria-label="Models and routing">
+          <header class="page-head">
+            <h1>Routing</h1>
+          </header>
+          <form id="models-form" class="card stack narrow">
+            <label>Default model <select id="default-model"></select></label>
+            <label>Unknown model
+              <select id="unknown-policy">
+                <option value="default">Answer with the default model (x-model-fallback)</option>
+                <option value="strict">404 model_not_found</option>
+              </select>
+            </label>
+            <label>Aliases (one per line: pattern -> model id)
+              <textarea id="aliases" rows="6" placeholder="claude-* -> copilot"></textarea>
+            </label>
+            <button type="submit">Save routing</button>
+          </form>
+        </section>
+
+        <section id="view-settings" class="view" hidden aria-label="Server settings">
+          <header class="page-head">
+            <h1>Server</h1>
+            <button type="button" id="open-presets" class="ghost">Save / load</button>
+          </header>
+          <form id="settings-form" class="card stack narrow">
+            <label>Host <input id="settings-host" autocomplete="off"></label>
+            <label>Port <input id="settings-port" type="number" min="1" max="65535"></label>
+            <p id="restart-hint" class="muted" hidden>Host and port changes need a restart.</p>
+            <label>Gateway key (write-only)
+              <input id="settings-gateway-key" type="password" autocomplete="new-password" placeholder="leave blank to keep">
+            </label>
+            <label class="switch"><span>Clear gateway key</span><input id="settings-clear-key" type="checkbox" role="switch"></label>
+            <label>CORS origins (one per line) <textarea id="settings-origins" rows="3"></textarea></label>
+            <label>Master system prompt <textarea id="settings-instructions" rows="4"></textarea></label>
+            <label>Memory <select id="memory-mode"><option value="shared">Shared</option><option value="single">Per model</option><option value="off">Off</option></select></label>
+            <label>Skills <select id="skills-mode"><option value="shared">Shared</option><option value="single">Per model</option><option value="off">Off</option></select></label>
+            <div class="row">
+              <button type="submit" id="settings-save">Save</button>
+              <button type="button" id="settings-restart">Restart server</button>
+            </div>
+          </form>
+          <details class="advanced card">
+            <summary>Advanced: raw JSON</summary>
+            <div class="row">
+              <label for="advanced-select">File</label>
+              <select id="advanced-select"></select>
+              <button type="button" id="advanced-save">Save JSON</button>
+            </div>
+            <textarea id="advanced-editor" rows="16" spellcheck="false"></textarea>
+          </details>
+        </section>
+
+        <section id="view-workspace" class="view" hidden aria-label="Memory and skills">
+          <header class="page-head">
+            <h1>Memory</h1>
+          </header>
+          <form id="memory-form" class="stack narrow">
+            <details class="card" open>
+              <summary>Shared memory</summary>
+              <div class="body">
+                <p class="muted">Saved as data/memory/shared.md. Used when Memory is Shared.</p>
+                <textarea id="memory-shared" rows="8"></textarea>
+                <button type="button" data-save-memory="shared">Save shared memory</button>
+              </div>
+            </details>
+            <details class="card">
+              <summary>Per-model memory</summary>
+              <div class="body stack">
+                <label>Model <select id="memory-scope"><option value="copilot">Copilot</option><option value="googleai">Google</option><option value="metaai">Meta</option></select></label>
+                <textarea id="memory-single" rows="8"></textarea>
+                <button type="button" id="save-memory-single">Save this model’s memory</button>
+              </div>
+            </details>
+            <details class="card">
+              <summary>Skills</summary>
+              <div class="body stack">
+                <label>Folder <select id="skill-scope"><option value="shared">Shared</option><option value="copilot">Copilot</option><option value="googleai">Google</option><option value="metaai">Meta</option></select></label>
+                <div id="skill-list"></div>
+                <label>New skill name <input id="skill-name" placeholder="search.md"></label>
+                <textarea id="skill-content" rows="6"></textarea>
+                <button type="button" id="save-skill">Save skill</button>
+              </div>
+            </details>
+          </form>
+        </section>
+
+        <section id="view-activity" class="view" hidden aria-label="Activity">
+          <header class="page-head">
+            <h1>Activity</h1>
+            <button type="button" id="activity-refresh">Refresh</button>
+          </header>
+          <article class="card">
+            <table>
+              <thead>
+                <tr><th>Time</th><th>Origin</th><th>Provider</th><th>Model</th><th>Status</th><th>ms</th></tr>
+              </thead>
+              <tbody id="activity-table"></tbody>
+            </table>
+          </article>
+          <form id="steer-form" class="card stack narrow">
+            <h2>Steer a chunked request</h2>
+            <label>Session id <input id="steer-session" autocomplete="off"></label>
+            <label>Note <input id="steer-note" autocomplete="off"></label>
+            <button type="submit" id="steer-send">Send steering note</button>
+          </form>
+        </section>
+      </main>
+    </div>
+  </div>
+  <dialog id="preset-dialog">
+    <form method="dialog" class="stack">
+      <h2>Save / load settings</h2>
+      <label>Name <input id="preset-name" autocomplete="off"></label>
+      <div class="row">
+        <button type="button" id="preset-save">Save current</button>
+      </div>
+      <label>Load <select id="preset-list"></select></label>
+      <div class="row">
+        <button type="button" id="preset-load">Load</button>
+        <button type="submit" class="ghost" value="close">Close</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

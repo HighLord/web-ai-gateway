@@ -1,0 +1,68 @@
+{
+  "host": "127.0.0.1",
+  "port": 8089,
+  "defaultModel": "copilot",
+  "unknownModelPolicy": "default",
+  "aliases": {},
+  "instructions": "",
+  "memory": {
+    "mode": "shared"
+  },
+  "skills": {
+    "mode": "shared"
+  },
+  "cors": {
+    "allowedOrigins": []
+  },
+  "maxBodyBytes": 20000000,
+  "endpoints": [
+    {
+      "id": "copilot-default",
+      "provider": "copilot",
+      "label": "Copilot Default",
+      "enabled": true,
+      "configFile": "./configs/copilot.json"
+    },
+    {
+      "id": "googleai-default",
+      "provider": "googleai",
+      "label": "Google AI Mode Default",
+      "enabled": true,
+      "configFile": "./configs/googleai.json"
+    },
+    {
+      "id": "metaai-default",
+      "provider": "metaai",
+      "label": "Meta AI Gateway Default",
+      "enabled": true,
+      "configFile": "./configs/metaai.json"
+    },
+    {
+      "id": "echo-default",
+      "provider": "echo",
+      "label": "Echo (built-in test provider)",
+      "enabled": false,
+      "configFile": "./configs/echo.json"
+    }
+  ],
+  "pipeline": {
+    "chunking": {
+      "enabled": false,
+      "wordsPerPart": 900,
+      "maxChars": 4000,
+      "delayMs": 250,
+      "retries": 2,
+      "ackPattern": "^\\s*RECEIVED\\b"
+    },
+    "batchSteering": {
+      "enabled": true,
+      "handoffMs": 5000,
+      "includeInterimNotes": true
+    }
+  },
+  "extension": {
+    "enabled": true,
+    "bridgePath": "/extension/bridge",
+    "pollTimeoutMs": 15000
+  }
+}

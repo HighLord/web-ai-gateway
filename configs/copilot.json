@@ -1,0 +1,55 @@
+{
+  "provider": "copilot",
+  "enabled": true,
+  "models": [
+    {
+      "id": "copilot",
+      "mode": "deep",
+      "displayName": "Copilot GPT-5.6 (think)"
+    },
+    {
+      "id": "copilot-quick",
+      "mode": "quick",
+      "displayName": "Copilot GPT-5.6 (quick)"
+    }
+  ],
+  "chathubBaseUrl": "wss://substrate.office.com/m365Copilot/Chathub",
+  "defaultMode": "quick",
+  "modes": {
+    "quick": {
+      "tone": "Gpt_5_6_Chat",
+      "timeoutMs": 120000
+    },
+    "deep": {
+      "tone": "Gpt_5_6_Reasoning",
+      "timeoutMs": 300000
+    }
+  },
+  "timeoutMs": 120000,
+  "turnTimeoutMs": 120000,
+  "limits": {
+    "maxConcurrent": 3,
+    "minIntervalMs": 0,
+    "maxQueueLength": 20
+  },
+  "exposeReasoning": false,
+  "memoryMode": "inherit",
+  "skillsMode": "inherit",
+  "instructions": "",
+  "overrides": {
+    "chunking": {
+      "enabled": false,
+      "wordsPerPart": 900,
+      "maxChars": 4000,
+      "delayMs": 250,
+      "retries": 2,
+      "ackPattern": "^\\s*RECEIVED\\b",
+      "waitNote": "[PART {part}/{total}]\nDo not answer yet. Reply only RECEIVED {part}/{total}.",
+      "finalNote": "[FINAL PART {part}/{total}]\nAll parts received; respond to the complete request."
+    },
+    "batchSteering": {
+      "enabled": true,
+      "handoffMs": 5000
+    }
+  }
+}

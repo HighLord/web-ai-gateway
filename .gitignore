@@ -1,0 +1,10 @@
+node_modules/
+data/
+*.har
+.env
+.env.*
+.metaai-session.json
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

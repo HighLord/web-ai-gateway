@@ -1,0 +1,41 @@
+{
+  "provider": "metaai",
+  "enabled": true,
+  "models": [
+    {
+      "id": "meta-ai",
+      "displayName": "Meta AI"
+    }
+  ],
+  "gatewayUrl": "wss://gateway.meta.ai/ws/clippy",
+  "turnTimeoutMs": 120000,
+  "toolDescLimit": 300,
+  "paramDescLimit": 120,
+  "prefix": "You are conversing with me through an Agent Harness.\nyour default tools does not work in the harness.\nuse the provided harness tools",
+  "prefixToolsOnly": false,
+  "limits": {
+    "maxConcurrent": 1,
+    "minIntervalMs": 0,
+    "maxQueueLength": 10
+  },
+  "exposeReasoning": false,
+  "memoryMode": "inherit",
+  "skillsMode": "inherit",
+  "instructions": "",
+  "overrides": {
+    "chunking": {
+      "enabled": true,
+      "wordsPerPart": 1200,
+      "maxChars": 10000,
+      "delayMs": 500,
+      "retries": 3,
+      "ackPattern": "^\\s*OK\\b",
+      "waitNote": "This is part {part} of {total} of one long message. Do not answer it yet. Reply with only \"OK\" and wait for the next part.",
+      "finalNote": "This is part {part} of {total}, the last one. Now read all {total} parts together, in order, as one message, and reply in full."
+    },
+    "batchSteering": {
+      "enabled": true,
+      "handoffMs": 5000
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "models": [
+    {
+      "id": "echo",
+      "displayName": "Echo (test provider, answers locally)"
+    }
+  ],
+  "exposeReasoning": true
+}

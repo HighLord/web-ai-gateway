@@ -1,0 +1,46 @@
+{
+  "provider": "googleai",
+  "enabled": true,
+  "models": [
+    {
+      "id": "google-ai-mode",
+      "displayName": "Google AI Mode"
+    }
+  ],
+  "aimodeUrl": "https://www.google.com/aimode",
+  "headless": false,
+  "browserChannel": "chrome",
+  "locale": "en-US",
+  "timezone": "Africa/Lagos",
+  "deleteNidCookie": true,
+  "nidResetEveryChats": 3,
+  "newThreadInSameTab": false,
+  "keepBrowserOnLimit": true,
+  "refreshOnSessionTimeout": true,
+  "turnTimeoutMs": 90000,
+  "limits": {
+    "maxConcurrent": 1,
+    "minIntervalMs": 2000,
+    "maxQueueLength": 10
+  },
+  "exposeReasoning": false,
+  "memoryMode": "inherit",
+  "skillsMode": "inherit",
+  "instructions": "",
+  "overrides": {
+    "chunking": {
+      "enabled": true,
+      "wordsPerPart": 1800,
+      "maxChars": 17000,
+      "delayMs": 3500,
+      "retries": 3,
+      "ackPattern": "^\\s*RECEIVED\\b",
+      "waitNote": "[PART {part}/{total}]\\nDo not answer yet. Reply only RECEIVED {part}/{total}.",
+      "finalNote": "[FINAL PART {part}/{total}]\\nAll parts received; respond to the complete request."
+    },
+    "batchSteering": {
+      "enabled": true,
+      "handoffMs": 8000
+    }
+  }
+}

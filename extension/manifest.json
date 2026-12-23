@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Webapps AI Bridge",
+  "version": "0.5.0",
+  "description": "Connects your signed-in Copilot and Meta AI browser sessions to your own local Webapps AI server. Nothing is sent anywhere else.",
+  "minimum_chrome_version": "111",
+  "permissions": ["webRequest", "storage", "alarms"],
+  "host_permissions": [
+    "https://substrate.office.com/*",
+    "wss://substrate.office.com/*",
+    "https://copilot.cloud.microsoft/*",
+    "https://copilot.com/*",
+    "https://meta.ai/*",
+    "https://www.meta.ai/*",
+    "wss://gateway.meta.ai/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*", "http://localhost/*"],
+      "js": ["content/dashboard.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://meta.ai/*", "https://www.meta.ai/*"],
+      "js": ["content/meta-hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://meta.ai/*", "https://www.meta.ai/*"],
+      "js": ["content/meta-relay.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Webapps AI Bridge"
+  }
+}

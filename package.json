@@ -1,0 +1,26 @@
+{
+  "name": "webapps-ai",
+  "version": "0.6.0",
+  "private": true,
+  "description": "One local gateway that exposes Copilot, Google AI Mode and Meta AI web apps through OpenAI- and Anthropic-compatible APIs.",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/supervisor.js",
+    "start:direct": "node src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "openai": "^7.80.0"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.60.0"
+  }
+}
