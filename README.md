@@ -1,8 +1,8 @@
-# Webapps AI
+# Web AI Gateway
 
-One local gateway that exposes the **Microsoft Copilot**, **Google AI Mode** and **Meta AI** web apps through **OpenAI-compatible** (`/v1/chat/completions`) and **Anthropic-compatible** (`/v1/messages`) APIs, with a single dashboard, one port and one place for settings.
+A local API for **Microsoft Copilot**, **Google AI Mode**, and **Meta AI**. One dashboard, one port. Talk to them from Claude Code, the OpenAI SDK, or anything that speaks OpenAI (`/v1/chat/completions`) or Anthropic (`/v1/messages`).
 
-> **Status: v0.6.** One dashboard, one port, OpenAI + Anthropic APIs. Copilot, Meta AI and Google AI Mode adapters are implemented. Copilot and Meta are mock-tested (not yet live-verified). Google needs Playwright (`npm install playwright` then `npx playwright install chrome`) and a signed-in Chrome profile. Use **Test** on the dashboard to see which backends answer. Default model is user-settable (shipped default: `copilot`).
+> **Status: v0.6.** One dashboard, one port, OpenAI + Anthropic APIs. Copilot, Meta AI and Google AI Mode adapters are implemented and have been live-tested on the author’s machine. Google needs Playwright (`npm install playwright` then `npx playwright install chrome`) and a signed-in Chrome profile. Use **Test** on the dashboard to see which backends answer. Default model is user-settable (shipped default: `copilot`).
 
 ## Read this first
 
@@ -15,13 +15,13 @@ One local gateway that exposes the **Microsoft Copilot**, **Google AI Mode** and
 Requires Node.js 20 or newer.
 
 ```bash
-git clone <your-fork-url> webapps-ai
-cd webapps-ai
+git clone https://github.com/HighLord/web-ai-gateway.git
+cd web-ai-gateway
 npm install
 npm start
 ```
 
-Open <http://127.0.0.1:8089> for the dashboard (Overview **Test** buttons, playground, settings forms). The default model is whatever you pick under **Models**.
+Open <http://127.0.0.1:8089>. Pair the browser extension from Overview (copy the extension token into the popup if it does not pair by itself). Click **Test** on each provider after you are signed in. The default model is whatever you pick under **Routing**.
 
 Point any client at it:
 
@@ -63,21 +63,11 @@ npx playwright install chrome
 
 Keep `headless: false` in `configs/googleai.json` (the default). Start the server, click **Test** on the Google card, sign in in the Chrome window that opens, and retry. The profile is `data/browser/google/`. Model id: `google-ai-mode`.
 
-## Try it now with the echo test provider
+## Point a client at it
 
-The built-in `echo` provider answers locally, so you can check that Claude Code, an OpenAI SDK, or any other client is wired up correctly before a real provider is connected.
+Any OpenAI- or Anthropic-compatible client can use this as a local base URL. Examples: Claude Code (`ANTHROPIC_BASE_URL`), OpenAI SDK (`baseURL`), Continue, Cline, Aider, Cursor custom endpoints.
 
-1. Open the dashboard, enable **echo** on its card, then under **Models** set the default model to `echo` if you want unnamed requests to hit it.
-2. Send a request:
-
-```bash
-curl http://127.0.0.1:8089/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"anything","messages":[{"role":"user","content":"hello"}]}'
-# -> "Echo: hello"   (header x-model-fallback: anything)
-```
-
-Special messages for testing: `/error <code> [message]`, `/tool <name> <json>`, `/reasoning <text>`, `/slow`, `/empty`.
+If you bind anything other than `127.0.0.1`, set a gateway key (`WEBAPPS_AI_API_KEY` or Server → Gateway key) and send it as `Authorization: Bearer …`.
 
 ## API
 

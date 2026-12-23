@@ -1,8 +1,8 @@
 {
-  "name": "webapps-ai",
+  "name": "web-ai-gateway",
   "version": "0.6.0",
   "private": true,
-  "description": "One local gateway that exposes Copilot, Google AI Mode and Meta AI web apps through OpenAI- and Anthropic-compatible APIs.",
+  "description": "Local API for Copilot, Google AI Mode and Meta AI (OpenAI + Anthropic compatible).",
   "main": "src/server.js",
   "type": "module",
   "scripts": {

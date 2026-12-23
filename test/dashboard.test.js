@@ -22,9 +22,12 @@ function withServer(options, run) {
 test('dashboard HTML is a monitor: sidebar menu, cards, switches, test controls, playground', () => {
   assert.match(html, /id="sidebar"/);
   assert.match(html, /<nav[^>]*aria-label="Sections"/);
-  for (const id of ['view-overview', 'view-playground', 'view-models', 'view-settings', 'view-activity', 'view-provider']) {
+  for (const id of ['view-overview', 'view-playground', 'view-models', 'view-settings', 'view-activity', 'view-provider', 'view-workspace']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
+  assert.match(html, /id="menu-toggle"/);
+  assert.match(html, /id="preset-dialog"/);
+  assert.doesNotMatch(html, /One local API/);
   assert.match(html, /id="providers"/);
   assert.match(html, /id="test-all"/);
   assert.match(html, />Test all providers</);
@@ -44,9 +47,12 @@ test('dashboard HTML is a monitor: sidebar menu, cards, switches, test controls,
   assert.doesNotMatch(html, /Echo \(built-in/, 'echo is not a dashboard product');
 });
 
-test('dashboard CSS defines light and dark themes without a tech gradient', () => {
+test('dashboard CSS defines light and dark themes, wrapping test results, and a mobile drawer', () => {
   assert.match(css, /\[data-theme="light"\]/);
   assert.match(css, /\[data-theme="dark"\]/);
+  assert.match(css, /\.test-result/);
+  assert.match(css, /overflow-wrap:\s*anywhere/);
+  assert.match(css, /@media \(max-width: 860px\)/);
   assert.doesNotMatch(css, /linear-gradient\(\s*(to |in )?(90deg|[0-9]+deg).*(indigo|#4f46e5|#6366f1)/i);
 });
 
@@ -122,6 +128,7 @@ test('GET / serves the dashboard and its modules; traversal still fails', () => 
   assert.equal(schema.status, 200);
   assert.ok(schema.json.providers.metaai);
   assert.ok(schema.json.providers.copilot.groups.some((group) => group.id === 'chunking'));
+  assert.ok(schema.json.providers.googleai.groups.some((group) => group.id === 'google-browser'));
   assert.equal(schema.json.providers.echo, undefined);
   const { rawRequest } = await import('./helpers.js');
   const escaped = await rawRequest(port, { path: '/js/../config.json' });
@@ -141,5 +148,6 @@ test('dashboard app.js talks to the existing test endpoints, not a new client-si
   assert.match(appJs, /\/api\/providers\/\$\{/);
   assert.match(appJs, /\/api\/test-all/);
   assert.match(appJs, /helloMessage|pairMessage/);
+  assert.match(appJs, /\/api\/workspace/);
   assert.doesNotMatch(appJs, /innerHTML\s*=/);
 });

@@ -12,6 +12,7 @@ let gatewayKey = sessionStorage.getItem(KEY_STORAGE) ?? '';
 let snapshot = null;
 let schema = { server: [], providers: {} };
 const lastTests = {};
+let workspace = { memory: {}, skills: {} };
 let pairing = 'idle';
 let currentProvider = 'copilot';
 let currentView = 'overview';
@@ -128,6 +129,8 @@ function fieldControl(field, value) {
 function collectGroupFields(groups) {
   return (groups ?? []).flatMap((group) => [...(group.fields ?? []), ...collectGroupFields(group.groups)]);
 }
+
+function collectFields(form, fields) {
   const values = {};
   for (const field of fields) {
     const node = form.querySelector(`[data-path="${field.path}"]`);
@@ -526,6 +529,69 @@ $('playground-form').addEventListener('submit', (event) => {
     $('playground-meta').textContent = `${collected.model ?? model} · ${formatLatency(Date.now() - started)}${fallback ? ` · fallback from ${fallback}` : ''}${sessionId ? ` · ${sessionId}` : ''}`;
   });
 });
+
+async function loadWorkspace() {
+  workspace = await api('/api/workspace');
+  renderWorkspace();
+}
+
+function renderWorkspace() {
+  $('memory-shared').value = workspace.memory?.shared ?? '';
+  $('memory-single').value = workspace.memory?.[$('memory-scope').value] ?? '';
+  const files = workspace.skills?.[$('skill-scope').value] ?? [];
+  $('skill-list').replaceChildren(...files.map((file) => el('div', { className: 'row' }, [
+    el('button', { type: 'button', className: 'ghost', dataset: { loadSkill: file.name } }, [file.name]),
+    el('button', { type: 'button', className: 'ghost', dataset: { deleteSkill: file.name } }, ['Delete']),
+  ])));
+}
+
+async function refreshPresets() {
+  const { presets } = await api('/api/presets');
+  $('preset-list').replaceChildren(...presets.map((name) => el('option', { value: name }, [name])));
+}
+
+$('menu-toggle').addEventListener('click', () => document.body.classList.toggle('nav-open'));
+
+$('memory-scope').addEventListener('change', () => { $('memory-single').value = workspace.memory?.[$('memory-scope').value] ?? ''; });
+$('skill-scope').addEventListener('change', renderWorkspace);
+document.querySelector('[data-save-memory="shared"]').addEventListener('click', () => run(async () => {
+  workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'memory', scope: 'shared', content: $('memory-shared').value } })).workspace;
+  renderWorkspace();
+}, 'Shared memory saved'));
+$('save-memory-single').addEventListener('click', () => run(async () => {
+  workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'memory', scope: $('memory-scope').value, content: $('memory-single').value } })).workspace;
+  renderWorkspace();
+}, 'Model memory saved'));
+$('save-skill').addEventListener('click', () => run(async () => {
+  workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'skill', scope: $('skill-scope').value, name: $('skill-name').value, content: $('skill-content').value } })).workspace;
+  renderWorkspace();
+}, 'Skill saved'));
+$('skill-list').addEventListener('click', (event) => {
+  const load = event.target.dataset.loadSkill;
+  const remove = event.target.dataset.deleteSkill;
+  if (load) {
+    const file = (workspace.skills?.[$('skill-scope').value] ?? []).find((item) => item.name === load);
+    if (file) { $('skill-name').value = file.name; $('skill-content').value = file.content; }
+  }
+  if (remove) run(async () => {
+    workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'skill-delete', scope: $('skill-scope').value, name: remove } })).workspace;
+    renderWorkspace();
+  }, 'Skill deleted');
+});
+
+$('open-presets').addEventListener('click', () => run(async () => {
+  await refreshPresets();
+  $('preset-dialog').showModal();
+}));
+$('preset-save').addEventListener('click', () => run(async () => {
+  await api('/api/presets', { method: 'POST', body: { name: $('preset-name').value } });
+  await refreshPresets();
+}, 'Settings snapshot saved'));
+$('preset-load').addEventListener('click', () => run(async () => {
+  await api('/api/presets', { method: 'POST', body: { action: 'load', name: $('preset-list').value } });
+  await loadAll();
+  $('preset-dialog').close();
+}, 'Settings loaded'));
 
 applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 showView('overview');

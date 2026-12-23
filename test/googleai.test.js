@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { GoogleAdapter } from '../src/adapters/googleaiAdapter.js';
 import { ProviderError } from '../src/errors.js';
 import { assertAdapterShape, completionRequest } from './contract.js';
-import { GoogleAiError, CompletionTimeoutError, INSTALL_ACTION } from '../src/adapters/googleai/client.js';
+import { GoogleAiError, CompletionTimeoutError, INSTALL_ACTION, deleteNidCookies } from '../src/adapters/googleai/client.js';
 import { UsageLimitError, SessionExpiredError } from '../src/adapters/googleai/usageLimit.js';
 import {
   isCaptchaUrl,
@@ -209,4 +209,16 @@ test('too-long notice is detected from the tail, not from quoting it mid-prompt'
   assert.equal(isTooLongTail('That message is too long. Try shortening it.'), true);
   assert.equal(isTooLongTail('Please try shortening it'), true);
   assert.equal(isTooLongTail(`The user wrote: "try shortening it" and then continued with a lot of other text that does not end with the notice.`), false);
+});
+
+test('deleteNidCookies clears NID and leaves other cookies', async () => {
+  const jar = [{ name: 'NID', domain: '.google.com', path: '/' }, { name: 'SID', domain: '.google.com', path: '/' }];
+  const removed = await deleteNidCookies({
+    cookies: async () => jar,
+    clearCookies: async ({ name }) => {
+      for (let i = jar.length - 1; i >= 0; i -= 1) if (jar[i].name === name) jar.splice(i, 1);
+    },
+  });
+  assert.equal(removed, 1);
+  assert.deepEqual(jar.map((cookie) => cookie.name), ['SID']);
 });
