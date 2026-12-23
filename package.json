@@ -2,7 +2,7 @@
   "name": "web-ai-gateway",
   "version": "0.6.0",
   "private": true,
-  "description": "Local API for Copilot, Google AI Mode and Meta AI (OpenAI + Anthropic compatible).",
+  "description": "Local API for the free public Copilot, Google AI Mode and Meta AI web apps (OpenAI + Anthropic compatible). No paid API keys.",
   "main": "src/server.js",
   "type": "module",
   "scripts": {

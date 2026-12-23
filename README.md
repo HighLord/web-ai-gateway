@@ -1,12 +1,12 @@
 # Web AI Gateway
 
-A local API for **Microsoft Copilot**, **Google AI Mode**, and **Meta AI**. One dashboard, one port. Talk to them from Claude Code, the OpenAI SDK, or anything that speaks OpenAI (`/v1/chat/completions`) or Anthropic (`/v1/messages`).
+A local API for the **free public** web apps: **Microsoft Copilot**, **Google AI Mode**, and **Meta AI**. No paid API keys, no subscription required on this project’s side — you sign in to the same free sites in a browser, and this machine turns them into OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) endpoints for Claude Code, SDKs, and other clients.
 
 > **Status: v0.6.** One dashboard, one port, OpenAI + Anthropic APIs. Copilot, Meta AI and Google AI Mode adapters are implemented and have been live-tested on the author’s machine. Google needs Playwright (`npm install playwright` then `npx playwright install chrome`) and a signed-in Chrome profile. Use **Test** on the dashboard to see which backends answer. Default model is user-settable (shipped default: `copilot`).
 
 ## Read this first
 
-- This project talks to web apps through **unofficial, reverse-engineered interfaces**. They can change or break without notice, and automated use may violate the providers' terms of service. Use only your own accounts, at your own risk.
+- This project talks to the **free public web apps** through **unofficial, reverse-engineered interfaces**. It does not sell access and does not use the providers’ paid APIs. The sites can change or break without notice, and automated use may violate the providers' terms of service. Use only your own accounts, at your own risk.
 - Everything runs on **your machine**. Credentials are stored in `data/secrets.json` (owner-only permissions) and are never written to the config files, so you can commit config changes safely. `data/` is git-ignored.
 - Never share `data/`, HAR captures or session files. They contain live credentials.
 
