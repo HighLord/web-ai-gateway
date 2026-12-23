@@ -14,7 +14,7 @@
     }
   ],
   "chathubBaseUrl": "wss://substrate.office.com/m365Copilot/Chathub",
-  "defaultMode": "quick",
+  "defaultMode": "deep",
   "modes": {
     "quick": {
       "tone": "Gpt_5_6_Chat",

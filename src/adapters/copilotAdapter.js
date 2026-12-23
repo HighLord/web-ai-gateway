@@ -68,7 +68,7 @@ export class CopilotAdapter extends BaseAdapter {
     }
     const who = secrets.email ? ` for ${secrets.email}` : '';
     const expiry = remaining === null ? '' : `, expires in about ${minutes(remaining)} minute(s)`;
-    return { state: 'ready', detail: `Session captured${who}${expiry}. Not yet verified against live Copilot.`, email: secrets.email, source: secrets.source, expiresInSeconds: remaining };
+    return { state: 'ready', detail: `Session captured${who}${expiry}. Not yet verified against live Copilot.`, email: secrets.email, source: secrets.source, expiresInSeconds: remaining, capturedAt: Number(secrets.capturedAt) || null };
   }
 
   /** Builds the secrets to store from a pasted token or an extension capture. See copilot/session.js. */

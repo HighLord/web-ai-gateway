@@ -26,6 +26,14 @@ test('dashboard HTML is a monitor: sidebar menu, cards, switches, test controls,
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(html, /id="menu-toggle"/);
+  assert.match(html, /id="toasts"/);
+  assert.match(html, /logo\.png/);
+  assert.match(html, /id="usage-table"/);
+  assert.match(css, /\.toast/);
+  assert.match(css, /toast-in/);
+  assert.match(css, /is-busy/);
+  assert.match(appJs, /function toast/);
+  assert.match(appJs, /function setBusy/);
   assert.match(html, /id="preset-dialog"/);
   assert.doesNotMatch(html, /One local API/);
   assert.match(html, /id="providers"/);

@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Webapps AI</title>
+  <title>Web AI Gateway</title>
+  <link rel="icon" href="/logo.png" type="image/png">
   <script>
     try {
       var t = localStorage.getItem('webappsai.theme');
@@ -21,45 +22,47 @@
   <div class="shell">
     <aside id="sidebar" aria-label="Menu">
       <div class="brand">
-        <strong>Web AI Gateway</strong>
-        <span id="meta">loading…</span>
+        <img src="/logo.png" alt="" width="28" height="28">
+        <div>
+          <strong>Web AI Gateway</strong>
+          <span>CONTROL PLANE</span>
+        </div>
       </div>
-      <details class="card menu-card" open>
-        <summary>Menu</summary>
-        <nav aria-label="Sections">
-          <button type="button" class="nav-item" data-view="overview" aria-current="page">Overview</button>
-          <button type="button" class="nav-item" data-view="playground">Playground</button>
-          <details class="sub" open>
-            <summary>Models</summary>
-            <div class="body" id="nav-providers"></div>
-          </details>
-          <details class="sub" open>
-            <summary>System</summary>
-            <div class="body">
-              <button type="button" class="nav-item" data-view="models">Routing</button>
-              <button type="button" class="nav-item" data-view="settings">Server</button>
-              <button type="button" class="nav-item" data-view="workspace">Memory</button>
-              <button type="button" class="nav-item" data-view="activity">Activity</button>
-            </div>
-          </details>
-        </nav>
-      </details>
+      <p id="meta" class="rail-status">loading…</p>
+      <nav aria-label="Sections">
+        <p class="nav-label">Workspace</p>
+        <button type="button" class="nav-item" data-view="overview" aria-current="page"><span>Overview</span><small>01</small></button>
+        <button type="button" class="nav-item" data-view="playground"><span>Playground</span><small>02</small></button>
+        <details class="sub" open>
+          <summary>Providers</summary>
+          <div class="body" id="nav-providers"></div>
+        </details>
+        <details class="sub" open>
+          <summary>System</summary>
+          <div class="body">
+            <button type="button" class="nav-item" data-view="models"><span>Routing</span></button>
+            <button type="button" class="nav-item" data-view="settings"><span>Server</span></button>
+            <button type="button" class="nav-item" data-view="workspace"><span>Memory</span></button>
+            <button type="button" class="nav-item" data-view="activity"><span>Activity</span></button>
+          </div>
+        </details>
+      </nav>
       <div class="rail-foot">
+        <p id="extension-status" class="muted"></p>
         <label class="switch">
           <span>Dark mode</span>
           <input id="theme" type="checkbox" role="switch">
         </label>
-        <p id="extension-status" class="muted"></p>
       </div>
     </aside>
 
     <div class="main">
-      <p id="banner" class="banner" role="status"></p>
+      <div id="toasts" class="toasts" aria-live="polite"></div>
       <main id="main">
         <section id="view-overview" class="view" aria-label="Overview">
           <header class="page-head">
             <button type="button" id="menu-toggle" class="ghost" aria-label="Open menu">Menu</button>
-            <h1>Overview</h1>
+            <h1><img class="page-mark" src="/logo.png" alt="">Overview</h1>
             <button type="button" id="test-all">Test all providers</button>
           </header>
           <div id="providers" class="card-grid"></div>
@@ -71,8 +74,8 @@
               <button type="button" id="show-token">Show extension token</button>
               <button type="button" id="copy-token" hidden>Copy</button>
             </div>
-            <label>Extension token
-              <input id="extension-token" type="text" readonly placeholder="Click Show extension token">
+            <label id="extension-token-wrap" hidden>Extension token
+              <input id="extension-token" type="text" readonly>
             </label>
           </article>
           <article class="card">
@@ -89,7 +92,7 @@
 
         <section id="view-playground" class="view" hidden aria-label="Playground">
           <header class="page-head">
-            <h1>Playground</h1>
+            <h1><img class="page-mark" src="/logo.png" alt="">Playground</h1>
           </header>
           <form id="playground-form" class="split">
             <article class="card stack">
@@ -116,7 +119,7 @@
 
         <section id="view-provider" class="view" hidden aria-label="Provider settings">
           <header class="page-head">
-            <h1 id="provider-title">Provider</h1>
+            <h1 id="provider-heading"><img class="page-mark" src="/logo.png" alt=""><span id="provider-title">Provider</span></h1>
             <button type="button" id="provider-test">Test</button>
           </header>
           <p id="provider-status" class="test-result" hidden></p>
@@ -125,7 +128,7 @@
 
         <section id="view-models" class="view" hidden aria-label="Models and routing">
           <header class="page-head">
-            <h1>Routing</h1>
+            <h1><img class="page-mark" src="/logo.png" alt="">Routing</h1>
           </header>
           <form id="models-form" class="card stack narrow">
             <label>Default model <select id="default-model"></select></label>
@@ -144,7 +147,7 @@
 
         <section id="view-settings" class="view" hidden aria-label="Server settings">
           <header class="page-head">
-            <h1>Server</h1>
+            <h1><img class="page-mark" src="/logo.png" alt="">Server</h1>
             <button type="button" id="open-presets" class="ghost">Save / load</button>
           </header>
           <form id="settings-form" class="card stack narrow">
@@ -177,7 +180,7 @@
 
         <section id="view-workspace" class="view" hidden aria-label="Memory and skills">
           <header class="page-head">
-            <h1>Memory</h1>
+            <h1><img class="page-mark" src="/logo.png" alt="">Memory</h1>
           </header>
           <form id="memory-form" class="stack narrow">
             <details class="card" open>
@@ -211,13 +214,21 @@
 
         <section id="view-activity" class="view" hidden aria-label="Activity">
           <header class="page-head">
-            <h1>Activity</h1>
+            <h1><img class="page-mark" src="/logo.png" alt="">Activity</h1>
             <button type="button" id="activity-refresh">Refresh</button>
           </header>
+          <article class="card" id="usage-card">
+            <h2>Token use</h2>
+            <p class="muted">Estimated from characters (about 4 per token). Counts reset when the server restarts.</p>
+            <table>
+              <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th></tr></thead>
+              <tbody id="usage-table"></tbody>
+            </table>
+          </article>
           <article class="card">
             <table>
               <thead>
-                <tr><th>Time</th><th>Origin</th><th>Provider</th><th>Model</th><th>Status</th><th>ms</th></tr>
+                <tr><th>Time</th><th>Origin</th><th>Provider</th><th>Model</th><th>Status</th><th>In</th><th>Out</th><th>ms</th></tr>
               </thead>
               <tbody id="activity-table"></tbody>
             </table>

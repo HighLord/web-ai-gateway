@@ -17,8 +17,31 @@ let pairing = 'idle';
 let currentProvider = 'copilot';
 let currentView = 'overview';
 
-function setBanner(message) {
-  $('banner').textContent = message ?? '';
+let toastTimer = 0;
+
+function toast(message, kind = 'ok') {
+  const host = $('toasts');
+  const node = el('div', { className: `toast ${kind}`, role: 'status' }, [message]);
+  host.append(node);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    node.classList.add('out');
+    setTimeout(() => node.remove(), 240);
+  }, 3200);
+}
+
+function setBusy(button, busy, label) {
+  if (!button) return;
+  if (busy) {
+    button.dataset.label = button.textContent;
+    button.classList.add('is-busy');
+    button.disabled = true;
+    if (label) button.textContent = label;
+  } else {
+    button.classList.remove('is-busy');
+    button.disabled = false;
+    if (button.dataset.label) button.textContent = button.dataset.label;
+  }
 }
 
 function currentOrigin() {
@@ -54,6 +77,22 @@ function applyTheme(theme) {
   localStorage.setItem(THEME_STORAGE, theme);
 }
 
+function hashFor(name, provider) {
+  if (name === 'provider') return `provider/${provider || currentProvider}`;
+  if (name === 'models') return 'routing';
+  if (name === 'settings') return 'server';
+  if (name === 'workspace') return 'memory';
+  if (!name || name === 'overview') return '';
+  return name;
+}
+
+function viewFromHash() {
+  const raw = location.hash.replace(/^#/, '');
+  if (raw.startsWith('provider/')) return { name: 'provider', provider: raw.slice('provider/'.length) || 'copilot' };
+  const views = { playground: 'playground', routing: 'models', models: 'models', server: 'settings', settings: 'settings', memory: 'workspace', workspace: 'workspace', activity: 'activity' };
+  return { name: views[raw] || 'overview' };
+}
+
 function showView(name, provider) {
   currentView = name;
   if (provider) currentProvider = provider;
@@ -67,8 +106,11 @@ function showView(name, provider) {
     tab.setAttribute('aria-current', active ? 'page' : null);
   }
   if (name === 'provider') renderProviderPage(currentProvider);
-  if (name === 'workspace') loadWorkspace().catch((error) => setBanner(error.message));
+  if (name === 'workspace') loadWorkspace().catch((error) => toast(error.message, 'fail'));
   document.body.classList.remove('nav-open');
+  const hash = hashFor(currentView, currentProvider);
+  const next = hash ? `#${hash}` : location.pathname + location.search;
+  if ((hash ? location.hash : '') !== (hash ? `#${hash}` : '')) history.replaceState(null, '', next);
 }
 
 function fillSelect(select, models, selected) {
@@ -274,8 +316,56 @@ function renderActivity(entries = []) {
     el('td', {}, [entry.provider ?? '']),
     el('td', {}, [entry.resolvedModel ?? entry.model ?? '']),
     el('td', {}, [entry.status ?? '']),
-    el('td', {}, [entry.latencyMs != null ? formatLatency(entry.latencyMs) : '']),
+    el('td', {}, [entry.inputTokens != null ? String(entry.inputTokens) : '']),
+    el('td', {}, [entry.outputTokens != null ? String(entry.outputTokens) : '']),
+    el('td', {}, [entry.durationMs != null ? formatLatency(entry.durationMs) : (entry.latencyMs != null ? formatLatency(entry.latencyMs) : '')]),
   ])));
+  renderUsage(entries);
+}
+
+function renderUsage(entries = []) {
+  const totals = new Map();
+  for (const entry of entries) {
+    const model = entry.resolvedModel || entry.model || entry.provider || 'unknown';
+    const row = totals.get(model) ?? { requests: 0, input: 0, output: 0 };
+    row.requests += 1;
+    row.input += Number(entry.inputTokens) || 0;
+    row.output += Number(entry.outputTokens) || 0;
+    totals.set(model, row);
+  }
+  const rows = [...totals.entries()].sort((a, b) => b[1].input + b[1].output - (a[1].input + a[1].output));
+  $('usage-table').replaceChildren(...(rows.length ? rows.map(([model, row]) => el('tr', {}, [
+    el('td', {}, [model]),
+    el('td', {}, [String(row.requests)]),
+    el('td', {}, [String(row.input)]),
+    el('td', {}, [String(row.output)]),
+  ])) : [el('tr', {}, [el('td', { colspan: '4' }, ['No requests yet'])])]));
+}
+
+async function refreshLive() {
+  if (!snapshot || document.hidden) return;
+  const [health, activity] = await Promise.all([api('/api/health'), api('/api/activity')]);
+  const previous = snapshot.health?.providers?.copilot;
+  const current = health.providers?.copilot;
+  const previousCapture = Number(previous?.capturedAt) || 0;
+  const currentCapture = Number(current?.capturedAt) || 0;
+  const captureConfirmed = currentCapture > 0 && previousCapture > 0 && currentCapture > previousCapture;
+  const statusChanged = previous?.state !== current?.state || previous?.detail !== current?.detail || previousCapture !== currentCapture;
+  snapshot.health = health;
+  snapshot.activity = activity.entries ?? [];
+  $('meta').textContent = `${health.host}:${health.port} · ${health.defaultModel}`;
+  renderExtension();
+  if (!document.querySelector('#providers button.is-busy')) renderProviders();
+  if (currentView === 'provider' && currentProvider === 'copilot') {
+    const statusEl = $('provider-status');
+    const summary = testSummary(lastTests.copilot);
+    statusEl.hidden = false;
+    statusEl.className = `test-result ${summary.text ? summary.kind : current?.state || ''}`;
+    statusEl.textContent = summary.text || `${stateLabel(current?.state, current?.enabled !== false)}. ${current?.detail ?? ''}`;
+  }
+  renderActivity(snapshot.activity);
+  if (captureConfirmed) toast('Fresh Copilot session captured. Status updated.', 'ok');
+  else if (statusChanged && current?.state === 'needs_auth' && previous?.state !== 'needs_auth') toast('Copilot session expired. Open Copilot and start a chat to capture a new session.', 'fail');
 }
 
 function renderAll() {
@@ -293,6 +383,7 @@ function renderAll() {
 async function revealExtensionToken() {
   const { token } = await api('/api/extension-token');
   $('extension-token').value = token;
+  $('extension-token-wrap').hidden = false;
   $('copy-token').hidden = false;
   return token;
 }
@@ -311,24 +402,32 @@ async function loadAll() {
   };
   renderAll();
   renderActivity(snapshot.activity);
-  await revealExtensionToken().catch(() => {});
 }
 
-async function run(action, success) {
+async function run(action, success, button) {
+  setBusy(button, true);
   try {
     await action();
-    if (success) setBanner(success);
+    if (success) toast(success, 'ok');
   } catch (error) {
-    setBanner(error.message);
+    toast(error.message, 'fail');
+  } finally {
+    setBusy(button, false);
   }
 }
 
-async function testProvider(name) {
-  setBanner(`Testing ${name}…`);
-  lastTests[name] = await api(`/api/providers/${encodeURIComponent(name)}/test`, { method: 'POST', body: {} });
-  renderProviders();
-  if (currentView === 'provider') renderProviderPage(currentProvider);
-  setBanner(lastTests[name].ok ? `${name} answered` : `${name} did not answer`);
+async function testProvider(name, button) {
+  setBusy(button, true, 'Testing');
+  try {
+    lastTests[name] = await api(`/api/providers/${encodeURIComponent(name)}/test`, { method: 'POST', body: {} });
+    renderProviders();
+    if (currentView === 'provider') renderProviderPage(currentProvider);
+    toast(lastTests[name].ok ? `${name} answered` : `${name} did not answer`, lastTests[name].ok ? 'ok' : 'fail');
+  } catch (error) {
+    toast(error.message, 'fail');
+  } finally {
+    setBusy(button, false);
+  }
 }
 
 async function pairExtension() {
@@ -369,20 +468,20 @@ document.querySelector('#sidebar nav').addEventListener('click', (event) => {
   showView(tab.dataset.view, tab.dataset.provider);
 });
 
-$('show-token').addEventListener('click', () => run(async () => {
+$('show-token').addEventListener('click', (event) => run(async () => {
   await revealExtensionToken();
-}, 'Extension token shown — paste it into the popup under Advanced if pairing did not happen by itself'));
+}, 'Extension token shown — paste it into the popup under Advanced if pairing did not happen by itself', event.currentTarget));
 
-$('copy-token').addEventListener('click', () => run(async () => {
+$('copy-token').addEventListener('click', (event) => run(async () => {
   const token = $('extension-token').value || await revealExtensionToken();
   await navigator.clipboard.writeText(token);
-}, 'Copied. Paste into the extension popup → Advanced → Extension token'));
+}, 'Copied. Paste into the extension popup → Advanced → Extension token', event.currentTarget));
 
 $('theme').addEventListener('change', () => applyTheme($('theme').checked ? 'dark' : 'light'));
 
 $('providers').addEventListener('click', (event) => {
   const testId = event.target.closest('[data-test]')?.dataset.test;
-  if (testId) run(() => testProvider(testId));
+  if (testId) testProvider(testId, event.target.closest('button'));
 });
 
 $('providers').addEventListener('change', (event) => {
@@ -392,11 +491,10 @@ $('providers').addEventListener('change', (event) => {
   run(async () => {
     await api('/api/config', { method: 'POST', body: { name, settings: { ...current, enabled: event.target.checked } } });
     await loadAll();
-  }, event.target.checked ? `${name} enabled` : `${name} disabled`);
+  }, event.target.checked ? `${name} enabled` : `${name} disabled`, event.target);
 });
 
-$('test-all').addEventListener('click', () => run(async () => {
-  setBanner('Testing every enabled provider…');
+$('test-all').addEventListener('click', (event) => run(async () => {
   const { results } = await api('/api/test-all', { method: 'POST', body: {} });
   const visible = results.filter((result) => !HIDDEN_PROVIDERS.has(result.provider));
   for (const result of visible) lastTests[result.provider] = result;
@@ -410,10 +508,10 @@ $('test-all').addEventListener('click', () => run(async () => {
       return el('tr', {}, [el('td', {}, [result.provider]), el('td', {}, [summary.kind]), el('td', {}, [summary.text])]);
     })),
   ]));
-  setBanner('Test-all finished');
-}));
+  toast('Test-all finished', 'ok');
+}, 'Test-all finished', event.currentTarget));
 
-$('provider-test').addEventListener('click', () => run(() => testProvider(currentProvider)));
+$('provider-test').addEventListener('click', (event) => testProvider(currentProvider, event.currentTarget));
 
 $('provider-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -424,7 +522,7 @@ $('provider-form').addEventListener('submit', (event) => {
     const next = applyFields(snapshot.config.providers[currentProvider], values, fields);
     await api('/api/config', { method: 'POST', body: { name: currentProvider, settings: next } });
     await loadAll();
-  }, `${currentProvider} saved`);
+  }, `${currentProvider} saved`, event.submitter);
 });
 
 $('models-form').addEventListener('submit', (event) => {
@@ -434,7 +532,7 @@ $('models-form').addEventListener('submit', (event) => {
     await api('/api/default-model', { method: 'POST', body: { model: $('default-model').value } });
     await api('/api/config', { method: 'POST', body: { name: 'config', settings: { ...snapshot.config.global, defaultModel: $('default-model').value, unknownModelPolicy: $('unknown-policy').value, aliases } } });
     await loadAll();
-  }, 'Routing saved');
+  }, 'Routing saved', event.submitter);
 });
 
 $('settings-form').addEventListener('submit', (event) => {
@@ -456,32 +554,32 @@ $('settings-form').addEventListener('submit', (event) => {
     else if ($('settings-gateway-key').value) await api('/api/secrets', { method: 'POST', body: { scope: 'gateway', values: { apiKey: $('settings-gateway-key').value } } });
     await loadAll();
     $('restart-hint').hidden = !restartRequired(previous, next);
-  }, 'Settings saved');
+  }, 'Settings saved', event.submitter);
 });
 
-$('settings-restart').addEventListener('click', () => run(async () => {
+$('settings-restart').addEventListener('click', (event) => run(async () => {
   const result = await api('/api/restart', { method: 'POST', body: {} });
-  setBanner(result.detail);
+  toast(result.detail, result.ok === false ? 'fail' : 'ok');
   if (result.restart) setTimeout(() => window.location.reload(), 800);
-}));
+}, 'Restart requested', event.currentTarget));
 
 $('advanced-select').addEventListener('change', renderAdvanced);
-$('advanced-save').addEventListener('click', () => run(async () => {
+$('advanced-save').addEventListener('click', (event) => run(async () => {
   const name = $('advanced-select').value;
   const settings = JSON.parse($('advanced-editor').value);
   await api('/api/config', { method: 'POST', body: { name, settings } });
   await loadAll();
-}, 'JSON saved'));
+}, 'JSON saved', event.currentTarget));
 
-$('activity-refresh').addEventListener('click', () => run(async () => {
+$('activity-refresh').addEventListener('click', (event) => run(async () => {
   renderActivity((await api('/api/activity')).entries ?? []);
-}, 'Activity updated'));
+}, 'Activity updated', event.currentTarget));
 
 $('steer-form').addEventListener('submit', (event) => {
   event.preventDefault();
   run(async () => {
     await api('/api/steer', { method: 'POST', body: { sessionId: $('steer-session').value.trim(), note: $('steer-note').value } });
-  }, 'Steering note sent');
+  }, 'Steering note sent', event.submitter);
 });
 
 $('playground-form').addEventListener('submit', (event) => {
@@ -527,7 +625,7 @@ $('playground-form').addEventListener('submit', (event) => {
     const collected = dialect === 'anthropic' ? collectAnthropic(events) : collectOpenAI(events);
     $('playground-output').textContent = collected.text;
     $('playground-meta').textContent = `${collected.model ?? model} · ${formatLatency(Date.now() - started)}${fallback ? ` · fallback from ${fallback}` : ''}${sessionId ? ` · ${sessionId}` : ''}`;
-  });
+  }, null, event.submitter);
 });
 
 async function loadWorkspace() {
@@ -554,18 +652,18 @@ $('menu-toggle').addEventListener('click', () => document.body.classList.toggle(
 
 $('memory-scope').addEventListener('change', () => { $('memory-single').value = workspace.memory?.[$('memory-scope').value] ?? ''; });
 $('skill-scope').addEventListener('change', renderWorkspace);
-document.querySelector('[data-save-memory="shared"]').addEventListener('click', () => run(async () => {
+document.querySelector('[data-save-memory="shared"]').addEventListener('click', (event) => run(async () => {
   workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'memory', scope: 'shared', content: $('memory-shared').value } })).workspace;
   renderWorkspace();
-}, 'Shared memory saved'));
-$('save-memory-single').addEventListener('click', () => run(async () => {
+}, 'Shared memory saved', event.currentTarget));
+$('save-memory-single').addEventListener('click', (event) => run(async () => {
   workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'memory', scope: $('memory-scope').value, content: $('memory-single').value } })).workspace;
   renderWorkspace();
-}, 'Model memory saved'));
-$('save-skill').addEventListener('click', () => run(async () => {
+}, 'Model memory saved', event.currentTarget));
+$('save-skill').addEventListener('click', (event) => run(async () => {
   workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'skill', scope: $('skill-scope').value, name: $('skill-name').value, content: $('skill-content').value } })).workspace;
   renderWorkspace();
-}, 'Skill saved'));
+}, 'Skill saved', event.currentTarget));
 $('skill-list').addEventListener('click', (event) => {
   const load = event.target.dataset.loadSkill;
   const remove = event.target.dataset.deleteSkill;
@@ -576,25 +674,32 @@ $('skill-list').addEventListener('click', (event) => {
   if (remove) run(async () => {
     workspace = (await api('/api/workspace', { method: 'POST', body: { kind: 'skill-delete', scope: $('skill-scope').value, name: remove } })).workspace;
     renderWorkspace();
-  }, 'Skill deleted');
+  }, 'Skill deleted', event.target);
 });
 
-$('open-presets').addEventListener('click', () => run(async () => {
+$('open-presets').addEventListener('click', (event) => run(async () => {
   await refreshPresets();
   $('preset-dialog').showModal();
-}));
-$('preset-save').addEventListener('click', () => run(async () => {
+}, null, event.currentTarget));
+$('preset-save').addEventListener('click', (event) => run(async () => {
   await api('/api/presets', { method: 'POST', body: { name: $('preset-name').value } });
   await refreshPresets();
-}, 'Settings snapshot saved'));
-$('preset-load').addEventListener('click', () => run(async () => {
+}, 'Settings snapshot saved', event.currentTarget));
+$('preset-load').addEventListener('click', (event) => run(async () => {
   await api('/api/presets', { method: 'POST', body: { action: 'load', name: $('preset-list').value } });
   await loadAll();
   $('preset-dialog').close();
-}, 'Settings loaded'));
+}, 'Settings loaded', event.currentTarget));
 
 applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
-showView('overview');
+const opened = viewFromHash();
+showView(opened.name, opened.provider);
 loadAll()
   .then(() => pairExtension())
-  .catch((error) => setBanner(`Failed to load: ${error.message}`));
+  .then(() => { if (opened.name !== 'overview') showView(opened.name, opened.provider); })
+  .catch((error) => toast(`Failed to load: ${error.message}`, 'fail'));
+setInterval(() => { refreshLive().catch(() => {}); }, 4000);
+window.addEventListener('hashchange', () => {
+  const next = viewFromHash();
+  showView(next.name, next.provider);
+});
