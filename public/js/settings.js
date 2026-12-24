@@ -105,6 +105,49 @@ export function restartRequired(previous, next) {
 
 export const HIDDEN_PROVIDERS = new Set(['echo']);
 
+function flattenSearchGroups(groups = [], meta, results, needle) {
+  for (const group of groups) {
+    const groupTitle = group.title ?? '';
+    for (const field of group.fields ?? []) {
+      const haystack = [
+        meta.scopeTitle,
+        meta.provider ?? 'server',
+        groupTitle,
+        group.help ?? '',
+        field.label ?? '',
+        field.help ?? '',
+        field.path ?? '',
+      ].join(' ').toLowerCase();
+      if (haystack.includes(needle)) {
+        results.push({
+          view: meta.view,
+          provider: meta.provider ?? null,
+          scopeTitle: meta.scopeTitle,
+          groupId: group.id ?? '',
+          groupTitle,
+          path: field.path ?? '',
+          label: field.label ?? field.path ?? '',
+          help: field.help ?? '',
+          type: field.type ?? 'text',
+        });
+      }
+    }
+    if (group.groups?.length) flattenSearchGroups(group.groups, meta, results, needle);
+  }
+}
+
+export function searchSettings(schema = {}, query = '', { hiddenProviders = HIDDEN_PROVIDERS } = {}) {
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (!needle) return [];
+  const results = [];
+  flattenSearchGroups(schema.server ?? [], { view: 'settings', scopeTitle: 'Server' }, results, needle);
+  for (const [provider, page] of Object.entries(schema.providers ?? {})) {
+    if (hiddenProviders.has(provider)) continue;
+    flattenSearchGroups(page.groups ?? [], { view: 'provider', provider, scopeTitle: page.title ?? provider }, results, needle);
+  }
+  return results;
+}
+
 function numberOr(value, fallback) {
   if (value === '' || value == null) return fallback;
   const number = Number(value);

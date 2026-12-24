@@ -10,10 +10,12 @@ import {
 	planMessageParts,
 	wrapPart,
 	wrapSinglePrompt,
+	buildUnsentHeader,
 	pickRandomFramingVariant,
 	INTERMEDIATE_FRAMING_COUNT,
 	FINAL_FRAMING_COUNT,
-	SINGLE_FRAMING_COUNT
+	SINGLE_FRAMING_COUNT,
+	UNSENT_HEADER_COUNT
 } from './promptChunker.js';
 const renderToolsBlock = () => 'The tool-call rules given earlier in this chat still apply.';
 import { BatchJob, extractInterimText, renderNotes, stripHermesWrapper } from './batchSteering.js';
@@ -145,7 +147,10 @@ let STEER_PAUSE_MAX_MS;
 // STEER_ENABLED=false turns steering off: every request then simply waits in line.
 let KEEP_CHAT_LAST_BATCHES;
 let KEEP_CHAT_SEND;
+let KEEP_CHAT_UNSENT_RETRIES;
 const isKeepChatOpen = () => String(env.KEEP_CHAT_OPEN ?? '') === 'true';
+// When Keep one chat open is enabled, every chat and retry stays in one tab even if NEW_THREAD_IN_SAME_TAB is off.
+const isSingleTabMode = () => isNewThreadInSameTab() || isKeepChatOpen();
 const isSteeringEnabled = () => String(env.STEER_ENABLED ?? 'true').trim().toLowerCase() !== 'false';
 // What the client of a paused request receives. It is a normal, successful reply (not a 499),
 // because the newer steering request carries the real answer.
@@ -206,7 +211,7 @@ export class RequestAbortedError extends Error {
 let generationErrorRegex;
 
 export function isGenerationErrorText(text) {
-	const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+	const value = String(text ?? '').replace(/\u2019/g, "'").replace(/\s+/g, ' ').trim();
 	return value.length > 0 && value.length < 300 && generationErrorRegex.test(value);
 }
 
@@ -873,7 +878,7 @@ function captureCompletionSnapshot({
 
 		return [botText, after(block), after(document.body)]
 			.map((text) => text.replace(/\u2019/g, "'"))
-			.find((text) => text.length < 400 && generationErrorRegex.test(text)) ?? '';
+			.find((text) => text && generationErrorRegex.test(text.slice(0, 400))) ?? '';
 	};
 
 	const describeBlock = (index, matchedBy) => {
@@ -1180,9 +1185,24 @@ export class AiModeClient {
 		}
 	}
 
-	/** Opens a brand-new tab on AI Mode and wires up its logging. */
-	async openFreshPage() {
-		const page = await this.context.newPage();
+	/** Opens a tab on AI Mode, reusing an existing tab in single-tab mode so no extra tab opens. */
+	pickReusablePage() {
+		const pages = typeof this.context?.pages === 'function' ? this.context.pages() : [];
+		const open = pages.filter((candidate) => candidate && !candidate.isClosed() && !this.isCaptchaPage(candidate));
+		if (!open.length) return null;
+
+		let targetHost = '';
+		try { targetHost = new URL(AIMODE_URL).hostname; } catch {}
+
+		return open.find((candidate) => {
+			try { return targetHost && new URL(candidate.url()).hostname === targetHost; } catch { return false; }
+		}) ?? open.find((candidate) => candidate.url() === 'about:blank') ?? open[0];
+	}
+
+	attachPageLogging(page) {
+		this._loggedPages ??= new WeakSet();
+		if (this._loggedPages.has(page)) return;
+		this._loggedPages.add(page);
 
 		page.on('pageerror', (error) => {
 			console.error(`[${nowIso()}] [PAGE_ERROR] ${error.stack || error.message}`);
@@ -1198,6 +1218,21 @@ export class AiModeClient {
 				`[${nowIso()}] [REQUEST_FAILED] ${request.method()} ${request.url()} :: ${request.failure()?.errorText}`
 			);
 		});
+	}
+
+	recycleIdleTab(page) {
+		if (!page || page.isClosed() || this.isCaptchaPage(page)) return false;
+		if (this.idleTabs.includes(page)) return true;
+		const limit = isKeepChatOpen() ? 1 : Math.max(1, this.limiter.maxConcurrent ?? 1);
+		if (this.idleTabs.length >= limit) return false;
+		this.idleTabs.push(page);
+		return true;
+	}
+
+	async openFreshPage() {
+		const existing = isKeepChatOpen() ? this.pickReusablePage() : null;
+		const page = existing ?? await this.context.newPage();
+		this.attachPageLogging(page);
 
 		await page.goto(AIMODE_URL, {
 			waitUntil: 'domcontentloaded',
@@ -1260,7 +1295,7 @@ export class AiModeClient {
 		let page;
 
 		try {
-			if (isNewThreadInSameTab()) {
+			if (isSingleTabMode()) {
 				page = this.takeIdleTab();
 				const nidResetDue = isNidDeletionEnabled() && this.chatsSinceNidReset >= nidResetEveryChats();
 
@@ -1329,7 +1364,11 @@ export class AiModeClient {
 			console.error(`[${nowIso()}] [ERROR] [NEW_CHAT] ${error.stack || error.message}`);
 
 			if (page) {
-				await page.close().catch(() => {});
+				if (isKeepChatOpen() && this.recycleIdleTab(page)) {
+					// Keep the single tab alive so the next attempt reuses it.
+				} else {
+					await page.close().catch(() => {});
+				}
 			}
 
 			throw error;
@@ -1366,9 +1405,10 @@ export class AiModeClient {
 
 		await textarea.fill(message);
 
-		await page.evaluate((text) => {
-			const textarea = [...document.querySelectorAll('textarea.ITIRGe')]
-				.find((el) => {
+		await page.evaluate(({ selector, text }) => {
+			// Match Playwright's .last() so follow-up sends never mutate an earlier search box.
+			const textarea = [...document.querySelectorAll(selector)]
+				.filter((el) => {
 					const rect = el.getBoundingClientRect();
 					const style = window.getComputedStyle(el);
 
@@ -1378,10 +1418,11 @@ export class AiModeClient {
 						style.visibility !== 'hidden' &&
 						style.display !== 'none'
 					);
-				});
+				})
+				.at(-1);
 
 			if (!textarea) {
-				throw new Error('Textarea visibile textarea.ITIRGe non trovata');
+				throw new Error(`Visible prompt textarea not found: ${selector}`);
 			}
 
 			textarea.focus();
@@ -1420,7 +1461,7 @@ export class AiModeClient {
 				key: lastChar,
 				bubbles: true
 			}));
-		}, message);
+		}, { selector: SELECTORS.promptTextarea, text: message });
 
 		const sendButton = page
 			.locator(SELECTORS.sendButton)
@@ -2128,15 +2169,28 @@ export class AiModeClient {
 		}, TOO_LONG_PATTERN);
 	}
 
-	/** The kept chat if its tab is still open and still shows the conversation, else null. */
+	/** The kept chat if its tab is still open and still shows its thread, else null. */
 	async usableKeptChat() {
 		if (!this.kept) return null;
 		const chat = this.chats.get(this.kept.chatId);
 		if (chat && !chat.page.isClosed()) {
 			if (this.isCaptchaPage(chat.page)) throw this.raiseCaptcha(chat.page);
 			const turns = await chat.page.locator(SELECTORS.conversationBlocks).count().catch(() => 0);
-			if (turns > 0 || !this.kept.history?.length) return { chatId: this.kept.chatId, turns };
-			await chat.page.close().catch(() => {});
+			// In unsent mode, keep reusing the same thread as long as it still has turns;
+			// Google can collapse old turns or replace a retried turn without losing the thread.
+			const needed = this.kept.history?.length
+				? (KEEP_CHAT_SEND === 'unsent' ? 1 : Math.max(1, this.kept.expectedTurns ?? 0))
+				: 0;
+			if (turns >= needed) {
+				if (KEEP_CHAT_SEND === 'unsent' && this.kept.expectedTurns > 0 && turns < this.kept.expectedTurns) {
+					console.log(`[${nowIso()}] [KEEP] Kept chat shows ${turns} turn(s) (expected ${this.kept.expectedTurns}); staying in the same thread (unsent mode).`);
+				}
+				return { chatId: this.kept.chatId, turns };
+			}
+			console.log(`[${nowIso()}] [KEEP] Kept chat shows ${turns} turn(s), expected at least ${needed}; starting fresh in the same tab.`);
+			await this.discardChat(this.kept.chatId, { force: true, reuse: true });
+			this.kept = null;
+			return null;
 		}
 		console.log(`[${nowIso()}] [KEEP] The kept chat was closed or lost; starting a new one and sending everything.`);
 		this.chats.delete(this.kept.chatId);
@@ -2289,7 +2343,7 @@ export class AiModeClient {
 				turnsBefore = reused.turns;
 			} else {
 				({ chatId } = await this.newChat());
-				if (keep) this.kept = { chatId, lastPrompt: null };
+				if (keep) this.kept = { chatId, lastPrompt: null, history: [], expectedTurns: 0 };
 			}
 
 			let plan = this.planMessageParts(prompt, systemPrompt);
@@ -2299,12 +2353,18 @@ export class AiModeClient {
 				console.log(`[${nowIso()}] [KEEP] Mode=${KEEP_CHAT_SEND}: ${state}.`);
 			}
 
+			let isUnsentContinuation = false;
+			let currentUnsentHeader = '';
+			const usedUnsentHeaders = new Set([0]);
+
 			if (reused && this.kept.history?.length) {
 				if (KEEP_CHAT_SEND === 'last_batches') {
 					plan = tailPlan(plan, this.kept.lastPrompt ?? this.kept.history.at(-1), prompt, KEEP_CHAT_LAST_BATCHES);
 				} else {
+					isUnsentContinuation = true;
 					const fresh = unsentText(this.kept.history ?? [], prompt);
-					plan = this.planMessageParts(`(This continues our conversation above. Only text not sent before follows.)\n${fresh}`, systemPrompt);
+					currentUnsentHeader = buildUnsentHeader(0);
+					plan = this.planMessageParts(`${currentUnsentHeader}\n${fresh}`, systemPrompt);
 					console.log(`[${nowIso()}] [KEEP] Sending ${fresh.length} of ${prompt.length} chars; the rest is already in this chat.`);
 				}
 				console.log(`[${nowIso()}] [KEEP] Sending ${plan.parts.length} batch(es).`);
@@ -2353,18 +2413,25 @@ export class AiModeClient {
 				const turns = page && !page.isClosed()
 					? await page.locator(SELECTORS.conversationBlocks).count().catch(() => -1)
 					: -1;
-				if (checkChat && turns < minimum) throw new ChatLostError(turns, minimum);
+				const strictTurns = !(keep && KEEP_CHAT_SEND === 'unsent');
+				if (checkChat && (turns <= 0 || (strictTurns && turns < minimum))) {
+					throw new ChatLostError(turns, minimum);
+				}
+				if (!strictTurns && turns < minimum) {
+					console.log(`[${nowIso()}] [KEEP] Turn count is ${turns} (expected at least ${minimum}); staying in the same thread (unsent mode).`);
+				}
 				return turns;
 			};
 			const historyBefore = this.kept?.history ?? [];
 			const promptBefore = this.kept?.lastPrompt ?? null;
 			const delivered = [];
-			const remember = () => {
+			const remember = (turns) => {
 				if (!keep || this.kept?.chatId !== chatId) return;
 				const complete = Boolean(delivered[total - 1]) && !skipped;
 				const text = complete ? prompt : delivered.filter(Boolean).join('');
 				this.kept.history = (text ? [...historyBefore, text] : historyBefore).slice(-HISTORY_PROMPTS);
 				this.kept.lastPrompt = complete ? prompt : promptBefore;
+				if (Number.isFinite(turns) && turns >= 0) this.kept.expectedTurns = turns;
 			};
 			const generationRetries = new Array(total).fill(0);
 			const usedVariants = Array.from({ length: total }, () => new Set([0]));
@@ -2427,17 +2494,19 @@ export class AiModeClient {
 					if (goodTurns > 0) await verifyChat(goodTurns);
 					({ lastMessage } = await this.sendMessage(chatId, messageToSend, {
 						firstOfApiChat: !reused && index === 0,
-						onSubmitted: () => { delivered[index] = plan.parts[index]; remember(); },
 						signal: controller.signal
 					}));
 					// The reply must sit below the earlier turns, not alone in a fresh chat.
 					goodTurns = await verifyChat(goodTurns + 1);
+					// Record history only after the turn completes and is verified in this chat.
+					delivered[index] = plan.parts[index];
+					remember(goodTurns);
 				} catch (error) {
 					if (error instanceof ChatLostError) throw error;
 
 					if (error instanceof MessageTooLongError || error instanceof GenerationFailedError) {
 						delete delivered[index];
-						remember();
+						remember(goodTurns);
 					}
 
 					if (error instanceof MessageTooLongError) {
@@ -2461,7 +2530,11 @@ export class AiModeClient {
 
 					if (error instanceof GenerationFailedError) {
 						const isFinalBatch = index === total - 1;
-						const retryLimit = isFinalBatch ? GENERATION_ERROR_FINAL_RETRIES : GENERATION_ERROR_RETRIES;
+						const retryLimit = isUnsentContinuation
+							? KEEP_CHAT_UNSENT_RETRIES
+							: isFinalBatch
+								? GENERATION_ERROR_FINAL_RETRIES
+								: GENERATION_ERROR_RETRIES;
 
 						if (generationRetries[index] < retryLimit) {
 							generationRetries[index] += 1;
@@ -2476,10 +2549,22 @@ export class AiModeClient {
 							usedVariants[index].add(nextVariant);
 							currentVariants[index] = nextVariant;
 
+							let headerNote = '';
+							if (isUnsentContinuation && index === 0) {
+								const nextHeaderVariant = pickRandomFramingVariant(UNSENT_HEADER_COUNT, usedUnsentHeaders);
+								usedUnsentHeaders.add(nextHeaderVariant);
+								const nextHeader = buildUnsentHeader(nextHeaderVariant);
+								plan.parts[0] = plan.parts[0].startsWith(`${currentUnsentHeader}\n`)
+									? `${nextHeader}\n${plan.parts[0].slice(currentUnsentHeader.length + 1)}`
+									: `${nextHeader}\n${plan.parts[0]}`;
+								currentUnsentHeader = nextHeader;
+								headerNote = ` headerVariant=${nextHeaderVariant}`;
+							}
+
 							console.log(
-								`[${nowIso()}] [RETRY] [GEN_ERROR] Batch ${index + 1}/${total} failed ` +
+								`[${nowIso()}] [RETRY] [${isUnsentContinuation ? 'UNSENT' : 'GEN_ERROR'}] Batch ${index + 1}/${total} failed ` +
 								`(${JSON.stringify(error.notice.slice(0, 80))}), ` +
-								`resending same batch with random framing variant=${nextVariant} ` +
+								`resending same batch with random${headerNote} framing variant=${nextVariant} ` +
 								`(attempt ${generationRetries[index]}/${retryLimit}).`
 							);
 
@@ -2489,7 +2574,7 @@ export class AiModeClient {
 						// The final batch carries the real question: nothing to continue with, report the failure.
 						if (isFinalBatch) {
 							console.error(
-								`[${nowIso()}] [RETRY] [GEN_ERROR] Final batch ${index + 1}/${total} still failed after ` +
+								`[${nowIso()}] [RETRY] [${isUnsentContinuation ? 'UNSENT' : 'GEN_ERROR'}] Final batch ${index + 1}/${total} still failed after ` +
 								`${retryLimit} different framings. Giving up.`
 							);
 							throw error;
@@ -2498,7 +2583,7 @@ export class AiModeClient {
 						// An earlier batch only has to be delivered, and its acknowledgement is not the answer,
 						// so keep sending the remaining batches in this same chat.
 						console.error(
-							`[${nowIso()}] [RETRY] [GEN_ERROR] Batch ${index + 1}/${total} still failed after ` +
+							`[${nowIso()}] [RETRY] [${isUnsentContinuation ? 'UNSENT' : 'GEN_ERROR'}] Batch ${index + 1}/${total} still failed after ` +
 							`${retryLimit} different framings. Continuing with batch ${index + 2}/${total}.`
 						);
 
@@ -2607,20 +2692,20 @@ export class AiModeClient {
 			}
 
 			succeeded = true;
-			remember(); // a skipped batch leaves the request incomplete, so it is sent again later
+			remember(goodTurns); // a skipped batch leaves the request incomplete, so it is sent again later
 
 			return lastMessage;
 		} catch (error) {
 			if (error instanceof ChatLostError && chatId) {
 				console.error(`[${nowIso()}] [CHAT_LOST] ${error.message} Starting a new chat and sending everything.`);
-				await this.discardChat(chatId, { force: true });
+				await this.discardChat(chatId, { force: true, reuse: true });
 				this.kept = null;
 				chatId = null;
 			}
 			if (this.kept && this.kept.chatId === chatId) {
 				// The tab stays for the next request. lastPrompt still marks the last good send.
 				if (error instanceof SessionExpiredError) {
-					await this.discardChat(chatId, { force: true });
+					await this.discardChat(chatId, { force: true, reuse: true });
 					this.kept = null;
 				}
 				chatId = null;
@@ -2738,7 +2823,7 @@ export class AiModeClient {
 		const turnsShown = (await page.locator(SELECTORS.conversationBlocks).count()) - turnsBefore;
 		// A kept chat that lost its history is dropped; returning null makes the next request resend everything.
 		if (turnsShown < 0) {
-			await this.discardChat(chatId, { force: true });
+			await this.discardChat(chatId, { force: true, reuse: true });
 			this.kept = null;
 			return null;
 		}
@@ -2763,15 +2848,8 @@ export class AiModeClient {
 		// Forget the chat first so a failed close can never leak a map entry.
 		this.chats.delete(chatId);
 
-		// NEW_THREAD_IN_SAME_TAB: keep the tab for the next chat instead of closing it.
-		if (
-			reuse &&
-			isNewThreadInSameTab() &&
-			!chat.page.isClosed() &&
-			!this.isCaptchaPage(chat.page) &&
-			this.idleTabs.length < Math.max(1, this.limiter.maxConcurrent ?? 1)
-		) {
-			this.idleTabs.push(chat.page);
+		// Single-tab mode: keep the tab for the next chat instead of closing it.
+		if ((reuse || isKeepChatOpen()) && isSingleTabMode() && this.recycleIdleTab(chat.page)) {
 			return;
 		}
 
@@ -2915,7 +2993,11 @@ export class AiModeClient {
 
 		// The CAPTCHA was solved (the tab left /sorry/) or the tab was closed by hand.
 		if (!page.isClosed() && this.chats.get(this.kept?.chatId)?.page !== page) {
-			await page.close().catch(() => {});
+			if (isKeepChatOpen() && this.recycleIdleTab(page)) {
+				// Reuse the solved tab instead of closing it and opening a new one.
+			} else {
+				await page.close().catch(() => {});
+			}
 		}
 
 		this.captchaState = null;
@@ -2932,6 +3014,7 @@ export function configureEngine(next = {}) {
 	env = next;
 	configureLimits(next);
 	KEEP_CHAT_SEND = env.KEEP_CHAT_SEND || 'unsent';
+	KEEP_CHAT_UNSENT_RETRIES = readMsEnv('KEEP_CHAT_UNSENT_RETRIES', 5);
 	KEEP_CHAT_LAST_BATCHES = Math.max(1, readMsEnv('KEEP_CHAT_LAST_BATCHES', 2));
 	AIMODE_URL = env.AIMODE_URL || 'https://www.google.com/aimode';
 	COMPLETION_TIMEOUT_MS = readMsEnv('COMPLETION_TIMEOUT_MS', 600000);
@@ -2980,6 +3063,24 @@ configureEngine();
 const HISTORY_PROMPTS = 5;
 // A repeated run is only left out when it is at least this long, so stray lines like "}" are never dropped.
 const MIN_REPEAT_CHARS = 200;
+const MAX_RETRY_TAIL_CHARS = 4000;
+
+function retryTail(lines, maxChars = MAX_RETRY_TAIL_CHARS) {
+	const kept = [];
+	let length = 0;
+	for (let i = lines.length - 1; i >= 0; i -= 1) {
+		const line = lines[i];
+		const addedLen = line.length + (kept.length > 0 ? 1 : 0);
+		if (kept.length > 0 && length + addedLen > maxChars) break;
+		kept.unshift(line);
+		length += addedLen;
+	}
+	const joined = kept.join('\n');
+	if (joined.length <= maxChars) return joined;
+	const sliced = joined.slice(-maxChars);
+	const boundary = sliced.search(/\s/);
+	return boundary > 0 && boundary < 200 ? sliced.slice(boundary + 1) : sliced;
+}
 
 /** `prompt` without the runs of lines found, word for word, in text already sent to this chat. */
 export function unsentText(history, prompt) {
@@ -3006,8 +3107,8 @@ export function unsentText(history, prompt) {
 			i += 1;
 		}
 	}
-	// An exact retry has nothing new: repeat the end so there is still a question to answer.
-	return added ? out.join('\n') : lines.slice(-10).join('\n').slice(-2000);
+	// An exact retry has nothing new: repeat the end on a line/word boundary so there is still a question to answer.
+	return added ? out.join('\n') : retryTail(lines);
 }
 
 const inkOf = (text) => text.replace(/\s+/g, '').length;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ROOT_DIR_FOR_TESTS } from './serverImport.js';
 import { startServer, call } from './helpers.js';
 import { stateLabel, formatLatency, truncate, openaiCurl, anthropicEnv, testSummary } from '../public/js/format.js';
-import { parseOrigins, parseAliases, formatAliases, applyGlobalForm, applyProviderForm, applyFields, getPath, setPath, restartRequired, HIDDEN_PROVIDERS } from '../public/js/settings.js';
+import { parseOrigins, parseAliases, formatAliases, applyGlobalForm, applyProviderForm, applyFields, getPath, setPath, restartRequired, searchSettings, HIDDEN_PROVIDERS } from '../public/js/settings.js';
 import { parseSse, collectOpenAI, collectAnthropic } from '../public/js/sse.js';
 import { helloMessage, pairMessage, isExtensionMessage, describePairing, PAGE_SOURCE, EXTENSION_SOURCE } from '../public/js/pairing.js';
 
@@ -156,6 +156,30 @@ test('dashboard app.js talks to the existing test endpoints, not a new client-si
   assert.match(appJs, /\/api\/providers\/\$\{/);
   assert.match(appJs, /\/api\/test-all/);
   assert.match(appJs, /helloMessage|pairMessage/);
+  assert.match(html, /id="settings-search"/);
+  assert.match(html, /id="view-search"/);
+  assert.doesNotMatch(appJs, /group\.open \|\| !nested \? \{ open: true \}/, 'settings groups must start closed by default');
+  assert.doesNotMatch(html, /<details class="card" open>/, 'memory/settings cards must start closed by default');
   assert.match(appJs, /\/api\/workspace/);
   assert.doesNotMatch(appJs, /innerHTML\s*=/);
+});
+
+test('searchSettings searches server and all visible models, skipping hidden providers', () => {
+  const sample = {
+    server: [{ id: 'listen', title: 'Listen', fields: [{ path: 'port', type: 'number', label: 'Port', help: 'Server port' }] }],
+    providers: {
+      copilot: { title: 'Copilot', groups: [{ id: 'limits', title: 'Queue', fields: [{ path: 'limits.maxConcurrent', type: 'number', label: 'Max concurrent' }] }] },
+      googleai: { title: 'Google AI Mode', groups: [{ id: 'google-keep', title: 'Chats and batches', fields: [{ path: 'keepChatUnsentRetries', type: 'number', label: 'Retries for unsent follow-ups', help: 'Retry unsent' }] }] },
+      metaai: { title: 'Meta AI', groups: [{ id: 'limits', title: 'Queue', fields: [{ path: 'limits.maxConcurrent', type: 'number', label: 'Max concurrent' }] }] },
+      echo: { title: 'Echo', groups: [{ id: 'limits', title: 'Queue', fields: [{ path: 'limits.maxConcurrent', type: 'number', label: 'Max concurrent' }] }] },
+    },
+  };
+  const concurrent = searchSettings(sample, 'max concurrent');
+  assert.deepEqual(concurrent.map((hit) => hit.provider), ['copilot', 'metaai']);
+  const unsent = searchSettings(sample, 'unsent');
+  assert.equal(unsent.length, 1);
+  assert.equal(unsent[0].provider, 'googleai');
+  assert.equal(unsent[0].path, 'keepChatUnsentRetries');
+  assert.equal(searchSettings(sample, 'port')[0].view, 'settings');
+  assert.deepEqual(searchSettings(sample, '   '), []);
 });

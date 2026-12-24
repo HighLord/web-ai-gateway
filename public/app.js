@@ -1,5 +1,5 @@
 import { stateLabel, formatLatency, openaiCurl, anthropicEnv, testSummary, formatTime } from './js/format.js';
-import { parseAliases, formatAliases, applyGlobalForm, applyFields, getPath, restartRequired, HIDDEN_PROVIDERS } from './js/settings.js';
+import { parseAliases, formatAliases, applyGlobalForm, applyFields, getPath, restartRequired, searchSettings, HIDDEN_PROVIDERS } from './js/settings.js';
 import { parseSse, collectOpenAI, collectAnthropic } from './js/sse.js';
 import { helloMessage, pairMessage, isExtensionMessage, describePairing } from './js/pairing.js';
 
@@ -16,6 +16,7 @@ let workspace = { memory: {}, skills: {} };
 let pairing = 'idle';
 let currentProvider = 'copilot';
 let currentView = 'overview';
+let lastNonSearchView = { name: 'overview', provider: 'copilot' };
 
 let toastTimer = 0;
 
@@ -96,6 +97,7 @@ function viewFromHash() {
 function showView(name, provider) {
   currentView = name;
   if (provider) currentProvider = provider;
+  if (name !== 'search') lastNonSearchView = { name, provider: currentProvider };
   for (const view of document.querySelectorAll('.view')) {
     const id = view.id.replace('view-', '');
     const on = name === 'provider' ? id === 'provider' : id === name;
@@ -108,6 +110,7 @@ function showView(name, provider) {
   if (name === 'provider') renderProviderPage(currentProvider);
   if (name === 'workspace') loadWorkspace().catch((error) => toast(error.message, 'fail'));
   document.body.classList.remove('nav-open');
+  if (name === 'search') return;
   const hash = hashFor(currentView, currentProvider);
   const next = hash ? `#${hash}` : location.pathname + location.search;
   if ((hash ? location.hash : '') !== (hash ? `#${hash}` : '')) history.replaceState(null, '', next);
@@ -238,7 +241,7 @@ function renderGroup(group, config, nested = false) {
     return control;
   });
   const children = (group.groups ?? []).map((child) => renderGroup(child, config, true));
-  return el('details', { className: nested ? 'sub' : 'card', ...(group.open || !nested ? { open: true } : {}) }, [
+  return el('details', { className: nested ? 'sub' : 'card', dataset: group.id ? { groupId: group.id } : {} }, [
     el('summary', {}, [group.title]),
     el('div', { className: 'body' }, [
       ...(group.help ? [el('p', { className: 'muted' }, [group.help])] : []),
@@ -246,6 +249,65 @@ function renderGroup(group, config, nested = false) {
       ...children,
     ]),
   ]);
+}
+
+function renderSearchResults(query) {
+  const trimmed = String(query ?? '').trim();
+  if (!trimmed) {
+    if (currentView === 'search') showView(lastNonSearchView.name, lastNonSearchView.provider);
+    return;
+  }
+  showView('search');
+  const hits = searchSettings(schema, trimmed);
+  $('search-summary').textContent = hits.length
+    ? `${hits.length} matching setting${hits.length === 1 ? '' : 's'} across Server and all models.`
+    : `No settings match "${trimmed}".`;
+
+  const grouped = new Map();
+  for (const hit of hits) {
+    const key = hit.provider ?? '__server__';
+    if (!grouped.has(key)) grouped.set(key, { title: hit.scopeTitle, items: [] });
+    grouped.get(key).items.push(hit);
+  }
+
+  $('search-results').replaceChildren(...[...grouped.values()].map((section) => el('div', { className: 'search-group' }, [
+    el('h2', {}, [section.title]),
+    ...section.items.map((item) => el('button', {
+      type: 'button',
+      className: 'search-result',
+      dataset: {
+        searchView: item.view,
+        ...(item.provider ? { searchProvider: item.provider } : {}),
+        ...(item.groupId ? { searchGroup: item.groupId } : {}),
+        searchPath: item.path,
+      },
+    }, [
+      el('strong', {}, [item.label]),
+      el('span', { className: 'muted' }, [item.groupTitle, item.help ? ` — ${item.help}` : '']),
+      el('code', {}, [item.path]),
+    ])),
+  ])));
+}
+
+function openSearchHit(button) {
+  const view = button.dataset.searchView;
+  const provider = button.dataset.searchProvider;
+  const groupId = button.dataset.searchGroup;
+  const path = button.dataset.searchPath;
+  $('settings-search').value = '';
+  showView(view, provider);
+  if (view === 'provider') {
+    const groupEl = groupId ? $('provider-form').querySelector(`[data-group-id="${groupId}"]`) : null;
+    if (groupEl) groupEl.open = true;
+    const fieldEl = path ? $('provider-form').querySelector(`[data-path="${path}"]`) : null;
+    const target = fieldEl?.closest('label') ?? fieldEl ?? groupEl;
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.add('search-highlight');
+      fieldEl?.focus?.({ preventScroll: true });
+      setTimeout(() => target.classList.remove('search-highlight'), 2000);
+    }
+  }
 }
 
 function renderProviderPage(name) {
@@ -466,6 +528,23 @@ document.querySelector('#sidebar nav').addEventListener('click', (event) => {
   const tab = event.target.closest('.nav-item');
   if (!tab) return;
   showView(tab.dataset.view, tab.dataset.provider);
+});
+
+$('settings-search').addEventListener('input', (event) => renderSearchResults(event.target.value));
+$('settings-search').addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    $('settings-search').value = '';
+    renderSearchResults('');
+  }
+});
+$('search-clear').addEventListener('click', () => {
+  $('settings-search').value = '';
+  renderSearchResults('');
+  $('settings-search').focus();
+});
+$('search-results').addEventListener('click', (event) => {
+  const button = event.target.closest('.search-result');
+  if (button) openSearchHit(button);
 });
 
 $('show-token').addEventListener('click', (event) => run(async () => {

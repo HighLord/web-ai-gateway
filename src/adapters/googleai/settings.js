@@ -3,6 +3,7 @@ export const GOOGLE_GROUPS = [
   { id: 'google-keep', title: "Chats and batches", help: "All batches of a request always go into one chat.", rows: [
     ["KEEP_CHAT_OPEN", "keepChatOpen", "toggle", false, "Keep one chat open", "Reuse the same chat across requests until you close its tab. Only the newest batches are sent; after you close it, the next request resends everything into a new chat."],
     ["KEEP_CHAT_SEND", "keepChatSend", "select", "unsent", "Follow-ups send", "unsent: only text this chat has not received. last_batches: the last batches of the whole prompt."],
+    ["KEEP_CHAT_UNSENT_RETRIES", "keepChatUnsentRetries", "number", 5, "Retries for unsent follow-ups", "How many times to retry a failed unsent continuation (e.g. \"no response available for this search\") with a random header. 0 = no retries."],
     ["KEEP_CHAT_LAST_BATCHES", "keepChatLastBatches", "number", 2, "Batches sent per follow-up", "Only with last_batches. More are sent if the new text does not fit, so nothing is lost."],
     ["CHUNK_ON", "overrides.chunking.enabled", "toggle", true, "Split long prompts into batches"],
     ["CHUNK_THRESHOLD_CHARS", "overrides.chunking.thresholdChars", "number", 6000, "Split above (characters)"],

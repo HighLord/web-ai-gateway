@@ -29,6 +29,9 @@
         </div>
       </div>
       <p id="meta" class="rail-status">loading…</p>
+      <div class="rail-search">
+        <input id="settings-search" type="search" placeholder="Search all settings…" aria-label="Search settings across all models" autocomplete="off">
+      </div>
       <nav aria-label="Sections">
         <p class="nav-label">Workspace</p>
         <button type="button" class="nav-item" data-view="overview" aria-current="page"><span>Overview</span><small>01</small></button>
@@ -117,6 +120,15 @@
           </form>
         </section>
 
+        <section id="view-search" class="view" hidden aria-label="Search settings">
+          <header class="page-head">
+            <h1><img class="page-mark" src="/logo.png" alt="">Settings search</h1>
+            <button type="button" id="search-clear" class="ghost">Clear</button>
+          </header>
+          <p id="search-summary" class="muted"></p>
+          <div id="search-results" class="stack"></div>
+        </section>
+
         <section id="view-provider" class="view" hidden aria-label="Provider settings">
           <header class="page-head">
             <h1 id="provider-heading"><img class="page-mark" src="/logo.png" alt=""><span id="provider-title">Provider</span></h1>
@@ -183,7 +195,7 @@
             <h1><img class="page-mark" src="/logo.png" alt="">Memory</h1>
           </header>
           <form id="memory-form" class="stack narrow">
-            <details class="card" open>
+            <details class="card">
               <summary>Shared memory</summary>
               <div class="body">
                 <p class="muted">Saved as data/memory/shared.md. Used when Memory is Shared.</p>

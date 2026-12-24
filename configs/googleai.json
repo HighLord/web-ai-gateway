@@ -44,7 +44,7 @@
   },
   "keepChatOpen": true,
   "keepChatLastBatches": 2,
-  "incognito": false,
+  "incognito": true,
   "userAgent": "",
   "userDataDir": "",
   "pageLoadTimeoutMs": 50000,
@@ -54,7 +54,7 @@
   "sessionRefreshAttempts": 2,
   "sessionAutosendWaitMs": 15000,
   "sessionExpiredRetries": 2,
-  "readyStableMs": 500,
+  "readyStableMs": 2073,
   "fallbackStableMs": 10000,
   "completionIdleTimeoutMs": 100000,
   "longAnswerChars": 10000,
@@ -81,7 +81,7 @@
   "streamWordsPerChunk": 2,
   "streamChunkDelayMs": 15,
   "streamMaxDurationMs": 20000,
-  "streamHeartbeatMs": 2000,
+  "streamHeartbeatMs": 20000,
   "tooLongAction": "skip",
   "keepChatSend": "unsent"
 }

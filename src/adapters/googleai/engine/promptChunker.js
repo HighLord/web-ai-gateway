@@ -56,6 +56,37 @@ export function splitIntoParts(text, wordsPerPart, maxChars = 0) {
 export const INTERMEDIATE_FRAMING_COUNT = 7;
 export const FINAL_FRAMING_COUNT = 12;
 export const SINGLE_FRAMING_COUNT = 12;
+export const UNSENT_HEADER_COUNT = 12;
+
+export function buildUnsentHeader(variant = 0) {
+  switch (variant % UNSENT_HEADER_COUNT) {
+    case 1:
+      return 'Continuing from our previous turns in this thread. Below is only the new text:';
+    case 2:
+      return 'Next update in this ongoing conversation (earlier context is already above):';
+    case 3:
+      return 'Follow-up portion of the same conversation. Use everything already sent above plus the new content below:';
+    case 4:
+      return '[Continuation of the thread above — new content only]';
+    case 5:
+      return 'Adding the newest part of our conversation (previous parts remain unchanged above):';
+    case 6:
+      return 'Here is only what changed since the last message in this chat:';
+    case 7:
+      return 'Proceeding with the same task from above. Newly added input follows:';
+    case 8:
+      return 'Incremental update to the conversation above (previously sent sections are omitted):';
+    case 9:
+      return 'Carrying on from where we left off above. New message content:';
+    case 10:
+      return 'Additional context for the ongoing conversation above (only unsent text is included below):';
+    case 11:
+      return 'Same conversation, next step. Build on the earlier turns and respond to the new text below:';
+    case 0:
+    default:
+      return '(This continues our conversation above. Only text not sent before follows.)';
+  }
+}
 
 function buildIntermediateFraming(part, index, total, position, keyword, variant = 0) {
   switch (variant % INTERMEDIATE_FRAMING_COUNT) {
