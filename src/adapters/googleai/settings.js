@@ -2,7 +2,8 @@
 export const GOOGLE_GROUPS = [
   { id: 'google-keep', title: "Chats and batches", help: "All batches of a request always go into one chat.", rows: [
     ["KEEP_CHAT_OPEN", "keepChatOpen", "toggle", false, "Keep one chat open", "Reuse the same chat across requests until you close its tab. Only the newest batches are sent; after you close it, the next request resends everything into a new chat."],
-    ["KEEP_CHAT_LAST_BATCHES", "keepChatLastBatches", "number", 2, "Batches sent per follow-up", "Only with Keep one chat open. More are sent if the new text does not fit, so nothing is lost."],
+    ["KEEP_CHAT_SEND", "keepChatSend", "select", "unsent", "Follow-ups send", "unsent: only text this chat has not received. last_batches: the last batches of the whole prompt."],
+    ["KEEP_CHAT_LAST_BATCHES", "keepChatLastBatches", "number", 2, "Batches sent per follow-up", "Only with last_batches. More are sent if the new text does not fit, so nothing is lost."],
     ["CHUNK_ON", "overrides.chunking.enabled", "toggle", true, "Split long prompts into batches"],
     ["CHUNK_THRESHOLD_CHARS", "overrides.chunking.thresholdChars", "number", 6000, "Split above (characters)"],
     ["CHUNK_SIZE_WORDS", "overrides.chunking.wordsPerPart", "number", 1800, "Words per batch", "Minimum 50."],
@@ -53,6 +54,7 @@ export const GOOGLE_GROUPS = [
     ["GENERATION_ERROR_FINAL_RETRIES", "generationErrorFinalRetries", "number", 10, "Retries for the last batch"],
     ["GENERATION_ERROR_PATTERN", "generationErrorPattern", "text", "something went wrong.{0,80}(?:ai response wasn'?t generated|wasn'?t generated)", "Failed generation pattern"],
     ["NO_RESPONSE_PATTERN", "noResponsePattern", "text", "no response available for this search(?:.{0,40}try asking something else)?", "No response pattern"],
+    ["TOO_LONG_ACTION", "tooLongAction", "select", "resend", "On \"message is too long\"", "resend: send it once more, stop if rejected again. skip: ignore it and send the other batches (the last batch cannot be skipped). stop: give up at once."],
     ["TOO_LONG_PATTERN", "tooLongPattern", "text", "message is too long|try shortening it", "Too long pattern"],
     ["SESSION_NOTICE_PATTERN", "sessionNoticePattern", "text", "session (?:has )?timed out", "Session notice pattern"],
     ["SESSION_EXPIRED_PATTERN", "sessionExpiredPattern", "text", "^(?:your )?session (?:has )?timed out\\b.{0,120}$", "Session expired pattern"],
@@ -75,6 +77,8 @@ export const GOOGLE_GROUPS = [
 ];
 
 const SELECT_OPTIONS = {
+  keepChatSend: ['unsent', 'last_batches'],
+  tooLongAction: ['resend', 'skip', 'stop'],
   browserChannel: ['chrome', 'chrome-beta', 'msedge', 'chromium'],
   instructionsMode: ['always', 'if_missing'],
 };

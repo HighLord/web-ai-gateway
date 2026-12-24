@@ -1,3 +1,4 @@
+import { normalizeToolReply } from './googleai/toolReply.js';
 import { BaseAdapter } from './baseAdapter.js';
 import { ProviderError } from '../errors.js';
 import {
@@ -116,9 +117,11 @@ export class GoogleAdapter extends BaseAdapter {
         onInterim: canonical.stream && hooks.onText ? (text) => { streamedInterim = true; hooks.onText(text); } : null,
       });
       // Once anything has been streamed, the gateway expects the answer through the same hook.
-      if (streamedInterim) hooks.onText(result?.text ?? '');
+      const callable = canonical.toolChoice === 'none' ? [] : canonical.tools ?? [];
+      const text = normalizeToolReply(result?.text ?? '', callable);
+      if (streamedInterim) hooks.onText(text);
       this.lastError = null;
-      return { text: result?.text ?? '' };
+      return { text };
     } catch (error) {
       if (isAbort(error)) throw error;
       const mapped = toProviderError(error, prompt);

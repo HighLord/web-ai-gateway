@@ -71,6 +71,7 @@ let CHUNK_END_KEYWORD;
 // element, so without this the wait would run until the completion timeout. The text
 // is locale dependent: set TOO_LONG_PATTERN (a regex source) if yours differs.
 let TOO_LONG_PATTERN;
+let TOO_LONG_ACTION;
 // Optional extra cap on the characters in one chunk; 0 (default) = only CHUNK_SIZE_WORDS applies.
 let CHUNK_MAX_CHARS;
 
@@ -143,6 +144,7 @@ let STEER_HANDOFF_TTL_MS;
 let STEER_PAUSE_MAX_MS;
 // STEER_ENABLED=false turns steering off: every request then simply waits in line.
 let KEEP_CHAT_LAST_BATCHES;
+let KEEP_CHAT_SEND;
 const isKeepChatOpen = () => String(env.KEEP_CHAT_OPEN ?? '') === 'true';
 const isSteeringEnabled = () => String(env.STEER_ENABLED ?? 'true').trim().toLowerCase() !== 'false';
 // What the client of a paused request receives. It is a normal, successful reply (not a 499),
@@ -161,6 +163,13 @@ export class CaptchaRequiredError extends Error {
 	constructor() {
 		super(CAPTCHA_MESSAGE);
 		this.name = 'CaptchaRequiredError';
+	}
+}
+
+export class ChatLostError extends Error {
+	constructor(turns, expected) {
+		super(`The chat shows ${Math.max(0, turns)} turn(s) where ${expected} were expected.`);
+		this.name = 'ChatLostError';
 	}
 }
 
@@ -843,27 +852,28 @@ function captureCompletionSnapshot({
 	let generationErrorRegex = null;
 
 	try {
-		generationErrorRegex = generationErrorPattern ? new RegExp(`(?:${generationErrorPattern})[\\s.!?]*$`, 'i') : null;
+		generationErrorRegex = generationErrorPattern ? new RegExp(generationErrorPattern, 'i') : null;
 	} catch {
 		generationErrorRegex = null;
 	}
 
+	// Google puts a disclaimer after the notice, and may render it outside the reply element. So the
+	// short text that follows this turn's own message is checked, never the message or older turns.
 	const findGenerationError = (block, botText) => {
-		if (!generationErrorRegex) {
+		if (!generationErrorRegex || botText.length >= 300) {
 			return '';
 		}
 
-		if (botText && botText.length < 300 && generationErrorRegex.test(botText)) {
-			return botText;
-		}
+		const shown = normalize(block?.querySelector(selectors.userText)?.innerText);
+		const after = (element) => {
+			const whole = normalize(element?.innerText);
+			const at = shown ? whole.lastIndexOf(shown) : -1;
+			return at < 0 ? '' : whole.slice(at + shown.length);
+		};
 
-		for (const text of [sessionTailOf(block?.innerText), sessionTailOf(document.body?.innerText)]) {
-			if (generationErrorRegex.test(text)) {
-				return text;
-			}
-		}
-
-		return '';
+		return [botText, after(block), after(document.body)]
+			.map((text) => text.replace(/\u2019/g, "'"))
+			.find((text) => text.length < 400 && generationErrorRegex.test(text)) ?? '';
 	};
 
 	const describeBlock = (index, matchedBy) => {
@@ -904,7 +914,7 @@ function captureCompletionSnapshot({
 	}
 
 	const pageSessionNotice = findSessionNotice(null);
-	const pageGenerationError = findGenerationError(null, '');
+	const pageGenerationError = '';
 
 	return {
 		sessionExpired: Boolean(pageSessionNotice),
@@ -978,10 +988,8 @@ export class AiModeClient {
 			const contextOptions = {
 				...(this.channel ? { channel: this.channel } : {}),
 				headless: this.headless,
-				viewport: {
-					width: 1440,
-					height: 1000
-				},
+				// A visible window keeps its own size; headless has no window, so it gets a fixed one.
+				viewport: this.headless ? { width: 1440, height: 1000 } : null,
 				locale: this.locale,
 				timezoneId: this.timezoneId,
 				ignoreDefaultArgs: ['--enable-automation'],
@@ -1487,7 +1495,7 @@ export class AiModeClient {
 	 * That one send gets the NID deletion and the refresh-on-session-timeout recovery; every other
 	 * send (later chunks, the chat UI) is left alone.
 	 */
-	async sendMessage(chatId, message, { firstOfApiChat = false, signal = null } = {}) {
+	async sendMessage(chatId, message, { firstOfApiChat = false, signal = null, onSubmitted = null } = {}) {
 		this.assertNotLimited();
 
 		if (signal?.aborted) {
@@ -1505,6 +1513,7 @@ export class AiModeClient {
 
 		try {
 			const blocksBeforeSend = await this.submitMessage(page, message);
+			onSubmitted?.();
 
 			let completion;
 			let waitFromBlock = blocksBeforeSend;
@@ -2019,13 +2028,19 @@ export class AiModeClient {
 
 			let limitResets = 0;
 			let interruptedRetries = 0;
+			let checkChat = true;
 
 			for (let attempt = 0; ; attempt++) {
 				const generation = this.generation;
 
 				try {
-					return await this.askOnce(prompt, systemPrompt, { signal, conversationMessages, tools, job, externalNotes, onProgress });
+					return await this.askOnce(prompt, systemPrompt, { signal, conversationMessages, tools, job, externalNotes, onProgress, checkChat });
 				} catch (error) {
+					if (error instanceof ChatLostError) {
+						checkChat = false; // restart once; never loop on a page that hides old turns
+						continue;
+					}
+
 					if (error instanceof RequestAbortedError) {
 						throw error;
 					}
@@ -2102,6 +2117,17 @@ export class AiModeClient {
 		return this.planMessageParts(prompt, systemPrompt).messages;
 	}
 
+	/** Blanks short on-page text matching the too-long notice. */
+	async clearTooLongNotice(chatId) {
+		await this.getChat(chatId).page.evaluate((pattern) => {
+			const notice = new RegExp(pattern, 'i');
+			const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				if (node.nodeValue.length < 150 && notice.test(node.nodeValue)) node.nodeValue = '';
+			}
+		}, TOO_LONG_PATTERN);
+	}
+
 	/** The kept chat if its tab is still open and still shows the conversation, else null. */
 	async usableKeptChat() {
 		if (!this.kept) return null;
@@ -2109,7 +2135,7 @@ export class AiModeClient {
 		if (chat && !chat.page.isClosed()) {
 			if (this.isCaptchaPage(chat.page)) throw this.raiseCaptcha(chat.page);
 			const turns = await chat.page.locator(SELECTORS.conversationBlocks).count().catch(() => 0);
-			if (turns > 0 || this.kept.lastPrompt === null) return { chatId: this.kept.chatId, turns };
+			if (turns > 0 || !this.kept.history?.length) return { chatId: this.kept.chatId, turns };
 			await chat.page.close().catch(() => {});
 		}
 		console.log(`[${nowIso()}] [KEEP] The kept chat was closed or lost; starting a new one and sending everything.`);
@@ -2228,7 +2254,7 @@ export class AiModeClient {
 		}
 	}
 
-	async askOnce(prompt, systemPrompt = '', { signal = null, conversationMessages = null, tools = [], job = null, externalNotes = null, onProgress = null } = {}) {
+	async askOnce(prompt, systemPrompt = '', { signal = null, conversationMessages = null, tools = [], job = null, externalNotes = null, onProgress = null, checkChat = true } = {}) {
 		// Requests that were already queued when the limit hit end up here.
 		this.assertNotLimited();
 		await this.assertNoPendingCaptcha();
@@ -2268,9 +2294,20 @@ export class AiModeClient {
 
 			let plan = this.planMessageParts(prompt, systemPrompt);
 
-			if (reused && this.kept.lastPrompt !== null) {
-				plan = tailPlan(plan, this.kept.lastPrompt, prompt, KEEP_CHAT_LAST_BATCHES);
-				console.log(`[${nowIso()}] [KEEP] Reusing the open chat: sending ${plan.parts.length} of ${plan.fullCount} batch(es).`);
+			if (keep) {
+				const state = !reused ? 'new chat, sending everything' : this.kept.history?.length ? 'reusing the open chat' : 'this chat has received nothing yet, sending everything';
+				console.log(`[${nowIso()}] [KEEP] Mode=${KEEP_CHAT_SEND}: ${state}.`);
+			}
+
+			if (reused && this.kept.history?.length) {
+				if (KEEP_CHAT_SEND === 'last_batches') {
+					plan = tailPlan(plan, this.kept.lastPrompt ?? this.kept.history.at(-1), prompt, KEEP_CHAT_LAST_BATCHES);
+				} else {
+					const fresh = unsentText(this.kept.history ?? [], prompt);
+					plan = this.planMessageParts(`(This continues our conversation above. Only text not sent before follows.)\n${fresh}`, systemPrompt);
+					console.log(`[${nowIso()}] [KEEP] Sending ${fresh.length} of ${prompt.length} chars; the rest is already in this chat.`);
+				}
+				console.log(`[${nowIso()}] [KEEP] Sending ${plan.parts.length} batch(es).`);
 			}
 			const total = plan.parts.length;
 			let lastMessage = null;
@@ -2307,6 +2344,28 @@ export class AiModeClient {
 
 			let index = 0;
 			let captchaResends = 0;
+			const tooLongResent = new Set();
+			let skipped = false;
+			// Turns the chat must still show; fewer means the earlier batches are gone.
+			let goodTurns = turnsBefore;
+			const verifyChat = async (minimum) => {
+				const page = this.chats.get(chatId)?.page;
+				const turns = page && !page.isClosed()
+					? await page.locator(SELECTORS.conversationBlocks).count().catch(() => -1)
+					: -1;
+				if (checkChat && turns < minimum) throw new ChatLostError(turns, minimum);
+				return turns;
+			};
+			const historyBefore = this.kept?.history ?? [];
+			const promptBefore = this.kept?.lastPrompt ?? null;
+			const delivered = [];
+			const remember = () => {
+				if (!keep || this.kept?.chatId !== chatId) return;
+				const complete = Boolean(delivered[total - 1]) && !skipped;
+				const text = complete ? prompt : delivered.filter(Boolean).join('');
+				this.kept.history = (text ? [...historyBefore, text] : historyBefore).slice(-HISTORY_PROMPTS);
+				this.kept.lastPrompt = complete ? prompt : promptBefore;
+			};
 			const generationRetries = new Array(total).fill(0);
 			const usedVariants = Array.from({ length: total }, () => new Set([0]));
 			const currentVariants = new Array(total).fill(0);
@@ -2365,11 +2424,41 @@ export class AiModeClient {
 				const messageToSend = buildBatchMessage(index, currentVariants[index]);
 
 				try {
+					if (goodTurns > 0) await verifyChat(goodTurns);
 					({ lastMessage } = await this.sendMessage(chatId, messageToSend, {
 						firstOfApiChat: !reused && index === 0,
+						onSubmitted: () => { delivered[index] = plan.parts[index]; remember(); },
 						signal: controller.signal
 					}));
+					// The reply must sit below the earlier turns, not alone in a fresh chat.
+					goodTurns = await verifyChat(goodTurns + 1);
 				} catch (error) {
+					if (error instanceof ChatLostError) throw error;
+
+					if (error instanceof MessageTooLongError || error instanceof GenerationFailedError) {
+						delete delivered[index];
+						remember();
+					}
+
+					if (error instanceof MessageTooLongError) {
+						const resend = TOO_LONG_ACTION === 'resend' && !tooLongResent.has(index);
+						const skip = TOO_LONG_ACTION === 'skip' && index < total - 1;
+						if (!resend && !skip) throw error;
+
+						// Clear the old notice, or the next send would look rejected straight away.
+						await this.clearTooLongNotice(chatId);
+						console.log(`[${nowIso()}] [TOO_LONG] Batch ${index + 1}/${total}: ${resend ? 'sending it once more' : 'skipping it'}.`);
+						await abortableSleep(Math.max(0, CHUNK_INTERVAL_MS - (Date.now() - sentAt)), controller.signal);
+						if (resend) {
+							tooLongResent.add(index);
+						} else {
+							skipped = true;
+							sessionRecord.sentCount = index + 1;
+							index += 1;
+						}
+						continue;
+					}
+
 					if (error instanceof GenerationFailedError) {
 						const isFinalBatch = index === total - 1;
 						const retryLimit = isFinalBatch ? GENERATION_ERROR_FINAL_RETRIES : GENERATION_ERROR_RETRIES;
@@ -2518,10 +2607,16 @@ export class AiModeClient {
 			}
 
 			succeeded = true;
-			if (keep && this.kept?.chatId === chatId) this.kept.lastPrompt = prompt;
+			remember(); // a skipped batch leaves the request incomplete, so it is sent again later
 
 			return lastMessage;
 		} catch (error) {
+			if (error instanceof ChatLostError && chatId) {
+				console.error(`[${nowIso()}] [CHAT_LOST] ${error.message} Starting a new chat and sending everything.`);
+				await this.discardChat(chatId, { force: true });
+				this.kept = null;
+				chatId = null;
+			}
 			if (this.kept && this.kept.chatId === chatId) {
 				// The tab stays for the next request. lastPrompt still marks the last good send.
 				if (error instanceof SessionExpiredError) {
@@ -2836,6 +2931,7 @@ export class AiModeClient {
 export function configureEngine(next = {}) {
 	env = next;
 	configureLimits(next);
+	KEEP_CHAT_SEND = env.KEEP_CHAT_SEND || 'unsent';
 	KEEP_CHAT_LAST_BATCHES = Math.max(1, readMsEnv('KEEP_CHAT_LAST_BATCHES', 2));
 	AIMODE_URL = env.AIMODE_URL || 'https://www.google.com/aimode';
 	COMPLETION_TIMEOUT_MS = readMsEnv('COMPLETION_TIMEOUT_MS', 600000);
@@ -2849,6 +2945,7 @@ export function configureEngine(next = {}) {
 	CHUNK_SIZE_WORDS = Math.max(50, readMsEnv('CHUNK_SIZE_WORDS', 600));
 	CHUNK_INTERVAL_MS = readMsEnv('CHUNK_INTERVAL_MS', 3500);
 	CHUNK_END_KEYWORD = env.CHUNK_END_KEYWORD || '<<END_OF_MESSAGE>>';
+	TOO_LONG_ACTION = env.TOO_LONG_ACTION || 'resend';
 	TOO_LONG_PATTERN = env.TOO_LONG_PATTERN || 'message is too long|try shortening it';
 	CHUNK_MAX_CHARS = readMsEnv('CHUNK_MAX_CHARS', 0);
 	NEW_THREAD_BUTTON_TIMEOUT_MS = readMsEnv('NEW_THREAD_BUTTON_TIMEOUT_MS', 8000);
@@ -2879,6 +2976,39 @@ try {
 	STEER_PAUSE_MAX_MS = readMsEnv('STEER_PAUSE_MAX_MS', 25000);
 }
 configureEngine();
+
+const HISTORY_PROMPTS = 5;
+// A repeated run is only left out when it is at least this long, so stray lines like "}" are never dropped.
+const MIN_REPEAT_CHARS = 200;
+
+/** `prompt` without the runs of lines found, word for word, in text already sent to this chat. */
+export function unsentText(history, prompt) {
+	const old = history.flatMap((text) => [...text.split('\n'), null]);
+	const where = new Map();
+	old.forEach((line, i) => where.get(line)?.push(i) ?? where.set(line, [i]));
+
+	const lines = prompt.split('\n');
+	const out = [];
+	let added = false;
+	for (let i = 0; i < lines.length; ) {
+		let run = 0;
+		for (const start of (where.get(lines[i]) ?? []).slice(-50)) {
+			let length = 0;
+			while (i + length < lines.length && old[start + length] === lines[i + length]) length += 1;
+			run = Math.max(run, length);
+		}
+		if (run && lines.slice(i, i + run).join('\n').length >= MIN_REPEAT_CHARS) {
+			out.push('[unchanged text, already sent above]');
+			i += run;
+		} else {
+			added ||= lines[i].trim() !== '';
+			out.push(lines[i]);
+			i += 1;
+		}
+	}
+	// An exact retry has nothing new: repeat the end so there is still a question to answer.
+	return added ? out.join('\n') : lines.slice(-10).join('\n').slice(-2000);
+}
 
 const inkOf = (text) => text.replace(/\s+/g, '').length;
 
