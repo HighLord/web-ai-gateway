@@ -29,6 +29,8 @@ export function encodeReplyFrame({ sequence = 1, plain = '', markdown, done = fa
       ...(view ? [str(10, view)] : []),
     ])));
   }
+  // The reply token the real gateway sends; needed to continue a conversation.
+  if (done) chunkParts.push(str(9, 'e.mockContinuationToken0001'));
   const proto = fieldBytes(1, Buffer.concat(chunkParts));
   const seq = Buffer.alloc(SEQ_BYTES);
   seq.writeUInt16LE(sequence);

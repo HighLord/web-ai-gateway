@@ -130,3 +130,12 @@ Not verified: dashboard look in a real browser; extension pairing handshake afte
 
 ## Verification policy
 Record only tests actually run and responses actually observed. Do not report adapter integrations operational before completing a live request using the target provider's own session.
+
+## 2026-12-25 - Auto NID count, saved prompt on every send, tags in Google tool calls
+
+- NID is deleted when the Google browser starts (if deletion is on). An interval of 0 means auto: the count of messages before "session timed out" is saved in `data/googleai-nid.json`; clear it on the Google page.
+- The saved system prompt is now added to every message that does not already hold it, like memory.
+- Google tool calls are requested inside a code block, because tags written outside one were lost. Not verified against live Google.
+- `public/index.html` was checked: all tags balance.
+
+Verified: `npm test` -> 339 tests, 335 pass, 4 fail (the same 4 fail without these changes).

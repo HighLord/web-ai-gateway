@@ -14,6 +14,8 @@ const PING_INTERVAL_MS = 25_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MARKDOWN_PLAIN_RATIO = 0.9;
 const TOKEN_PLACEHOLDER = '<token>';
+const HIDDEN_NODE = /Thinking|Thought|Reasoning|FollowUp/i;
+const TAG_PATTERN = /<\/?[A-Za-z][\w:.-]*[^<>\n]{0,200}>/g;
 
 // Capability flags the web client advertises with each message (copied from the capture).
 const CLIENT_CAPABILITIES = Object.freeze([
@@ -171,6 +173,8 @@ export function extractMarkdownText(viewModelJson) {
     }
     if (!node || typeof node !== 'object') return;
     const typename = typeof node.__typename === 'string' ? node.__typename : '';
+    // Thinking status, thought steps and suggested follow-ups are not part of the answer.
+    if (HIDDEN_NODE.test(typename)) return;
     if (/CodeBlock|Code/i.test(typename)) {
       const code = typeof node.code === 'string' ? node.code : typeof node.content === 'string' ? node.content : typeof node.text === 'string' ? node.text : '';
       const lang = typeof node.language === 'string' ? node.language : '';
@@ -190,12 +194,18 @@ export function extractMarkdownText(viewModelJson) {
       }
       return;
     }
-    Object.values(node).forEach((value) => {
-      if (value && typeof value === 'object') walk(value);
+    Object.entries(node).forEach(([key, value]) => {
+      // embedded_screens is the side panel that lists the thinking steps.
+      if (key !== 'embedded_screens' && value && typeof value === 'object') walk(value);
     });
   };
-  walk(parsed.sections ?? parsed);
+  walk(parsed.sections ?? parsed.response?.sections ?? parsed);
   return parts.join('\n\n');
+}
+
+/** True when the rich rendering dropped a <tag> that the plain text still has. */
+function lostTags(markdown, plain) {
+  return (plain.match(TAG_PATTERN) ?? []).some((tag) => !markdown.includes(tag));
 }
 
 /** The "e.xxxx" token in a reply, needed to continue the conversation. It is length-prefixed. */
@@ -232,7 +242,7 @@ export function decodeReplyChunk(frameBody) {
   const plainField = firstField(response, 2, 2);
   const plain = plainField ? plainField.value.toString('utf8') : '';
   let markdown = jsonField ? extractMarkdownText(jsonField.value.toString('utf8')) : '';
-  if (plain && (!markdown || markdown.length < plain.length * MARKDOWN_PLAIN_RATIO)) markdown = plain;
+  if (plain && (!markdown || markdown.length < plain.length * MARKDOWN_PLAIN_RATIO || lostTags(markdown, plain))) markdown = plain;
   return {
     markdown,
     plain,
@@ -278,122 +288,113 @@ function emitExtension(hook, sent, next) {
 }
 
 /**
- * Sends one prompt and streams the reply over a fresh Meta AI gateway WebSocket (one socket per turn).
- * Decoder text is cumulative; hooks receive deltas. `WebSocketImpl` and `gatewayUrl` exist so tests
- * can talk to a local mock server. Never logs reasoning (it can contain account data).
+ * One Meta AI conversation on one gateway WebSocket. Each send() is a turn in the same chat.
+ * Decoder text is cumulative; hooks receive deltas. Never logs reasoning (it can contain account data).
  */
-export function streamChat({
-  session, prompt, gatewayUrl, timeoutMs = DEFAULT_TIMEOUT_MS, onText, onReasoning, signal,
-  WebSocketImpl = WebSocket, pingIntervalMs = PING_INTERVAL_MS,
+export function openMetaChat({
+  session, gatewayUrl, timeoutMs = DEFAULT_TIMEOUT_MS, WebSocketImpl = WebSocket, pingIntervalMs = PING_INTERVAL_MS,
 }) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  const conversationId = randomUUID();
+  const requestUuid = randomUUID();
+  const finishedIds = [];
+  let turn = 0;
+  let parentToken = null;
+  let current = null;
+  let socket = null;
+  let pingTimer;
+  let closed = false;
+
+  /** Drops the socket only. The conversation lives on the server, so the next send reconnects to it. */
+  function disconnect() {
+    clearInterval(pingTimer);
+    const old = socket;
+    socket = null;
+    if (old && (old.readyState === WebSocketImpl.OPEN || old.readyState === WebSocketImpl.CONNECTING)) old.terminate();
+  }
+
+  function settle(error, text) {
+    const active = current;
+    if (!active) return;
+    current = null;
+    clearTimeout(active.deadline);
+    active.signal?.removeEventListener('abort', active.onAbort);
+    finishedIds.push(active.responseId);
+    if (error) {
+      if (error instanceof MetaError) error.message = scrubSecrets(error.message, session.token);
+      active.reject(error);
       return;
     }
+    if (!active.sentText && text) active.onText?.(text);
+    active.resolve(text);
+  }
 
-    const conversationId = randomUUID();
-    const requestUuid = randomUUID();
-    const responseId = randomUUID();
+  function fail(error) {
+    disconnect();
+    settle(error);
+  }
+
+  function sendChat() {
+    if (!current) return;
+    const proto = buildChatRequestProto({
+      session,
+      ids: { conversationId, messageId: randomUUID(), responseId: current.responseId },
+      text: current.prompt,
+      nonce: randomNonce(),
+      requestUuid,
+      turn,
+      parentToken,
+    });
+    socket.send(encodeClientDataFrame(turn, buildDataFrameJson(proto, current.responseId)));
+    turn += 1;
+  }
+
+  function handleDataFrame(body) {
+    // Late frames from an earlier turn must not end the current one.
+    if (!current || finishedIds.some((id) => body.includes(id))) return;
+    let chunk;
+    try {
+      chunk = decodeReplyChunk(body);
+    } catch {
+      return;
+    }
+    // Reasoning is free text, so reasoning-only frames are never searched for the token.
+    if (!chunk?.reasoning || chunk.done || chunk.markdown || chunk.plain) parentToken = findReplyToken(body) ?? parentToken;
+    if (!chunk) return;
+    if (chunk.error) {
+      // A refused message does not end the chat, so the socket stays open for a retry.
+      settle(new MetaError('reject', `Meta AI rejected the request: "${chunk.error}"`));
+      return;
+    }
+    if (chunk.reasoning) {
+      const folded = addReasoning(current.reasoningState, chunk.reasoning);
+      current.sentReasoning = emitExtension(current.onReasoning, current.sentReasoning, folded);
+    }
+    const text = chunk.markdown || (chunk.plain.startsWith(current.latest) ? chunk.plain : '');
+    if (text && text !== current.latest) {
+      current.latest = text;
+      current.sentText = emitExtension(current.onText, current.sentText, text);
+    }
+    if (chunk.plain) current.plain = chunk.plain;
+    if (chunk.done) {
+      const finalText = current.latest || current.plain;
+      if (!finalText) fail(new MetaError('empty', 'Meta AI returned an empty answer'));
+      else settle(null, finalText);
+    }
+  }
+
+  function connect() {
     const url = buildGatewayUrl(session, gatewayUrl || GATEWAY_URL_PREFIX);
     const userAgent = session.userAgent || DEFAULT_USER_AGENT;
-
-    let socket;
+    let ws;
     try {
-      socket = new WebSocketImpl(url, { origin: ORIGIN, headers: { 'User-Agent': userAgent } });
+      ws = new WebSocketImpl(url, { origin: ORIGIN, headers: { 'User-Agent': userAgent } });
+      socket = ws;
     } catch {
-      reject(new MetaError('socket', 'Could not open the Meta AI connection: check gatewayUrl in configs/metaai.json'));
+      fail(new MetaError('socket', 'Could not open the Meta AI connection: check gatewayUrl in configs/metaai.json'));
       return;
     }
-
-    let settled = false;
-    let pingTimer;
-    let timeoutHandle;
-    let sentText = '';
-    let sentReasoning = '';
-    let latest = '';
-    let plain = '';
-    const reasoningState = { finished: [] };
-
-    const armTimeout = () => {
-      clearTimeout(timeoutHandle);
-      timeoutHandle = setTimeout(
-        () => fail(new MetaError('timeout', `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Meta AI`)),
-        timeoutMs,
-      );
-    };
-    armTimeout();
-
-    function cleanup() {
-      clearTimeout(timeoutHandle);
-      clearInterval(pingTimer);
-      signal?.removeEventListener('abort', onAbort);
-      if (socket.readyState === WebSocketImpl.OPEN || socket.readyState === WebSocketImpl.CONNECTING) socket.terminate();
-    }
-    function fail(error) {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (error instanceof MetaError) error.message = scrubSecrets(error.message, session.token);
-      reject(error);
-    }
-    function succeed(text) {
-      if (settled) return;
-      settled = true;
-      if (!sentText && text) {
-        sentText = text;
-        onText?.(text);
-      }
-      cleanup();
-      resolve(text);
-    }
-    function onAbort() {
-      fail(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }));
-    }
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    function sendChat() {
-      const proto = buildChatRequestProto({
-        session,
-        ids: { conversationId, messageId: randomUUID(), responseId },
-        text: prompt,
-        nonce: randomNonce(),
-        requestUuid,
-        turn: 0,
-      });
-      socket.send(encodeClientDataFrame(0, buildDataFrameJson(proto, responseId)));
-    }
-
-    function handleDataFrame(body) {
-      let chunk;
-      try {
-        chunk = decodeReplyChunk(body);
-      } catch {
-        return;
-      }
-      if (!chunk) return;
-      if (chunk.error) {
-        fail(new MetaError('reject', `Meta AI rejected the request: "${chunk.error}"`));
-        return;
-      }
-      if (chunk.reasoning) {
-        const folded = addReasoning(reasoningState, chunk.reasoning);
-        sentReasoning = emitExtension(onReasoning, sentReasoning, folded);
-      }
-      const text = chunk.markdown || (chunk.plain.startsWith(latest) ? chunk.plain : '');
-      if (text && text !== latest) {
-        latest = text;
-        sentText = emitExtension(onText, sentText, text);
-      }
-      if (chunk.plain) plain = chunk.plain;
-      if (chunk.done) {
-        const finalText = latest || plain;
-        if (!finalText) return fail(new MetaError('empty', 'Meta AI returned an empty answer'));
-        succeed(finalText);
-      }
-    }
-
-    socket.on('open', () => {
+    ws.on('open', () => {
+      if (ws !== socket) return;
       const headers = {
         'x-dgw-app-x-ecto-conversation-id': conversationId,
         'x-dgw-app-client-payload-type': 'PROTO_INSIDE_JSON',
@@ -405,7 +406,8 @@ export function streamChat({
       pingTimer.unref?.();
     });
 
-    socket.on('message', (data) => {
+    ws.on('message', (data) => {
+      if (ws !== socket) return undefined;
       const raw = Buffer.from(data);
       const frame = parseFrame(raw);
       if (frame.type === FRAME.HEADERS) {
@@ -418,7 +420,7 @@ export function streamChat({
       }
     });
 
-    socket.on('unexpected-response', (_request, response) => {
+    ws.on('unexpected-response', (_request, response) => {
       const rejected = response.statusCode === HTTP_UNAUTHORIZED || response.statusCode === HTTP_FORBIDDEN;
       let body = '';
       let reported = false;
@@ -438,11 +440,55 @@ export function streamChat({
       response.on('close', report);
     });
 
-    socket.on('error', (error) => fail(new MetaError('socket', `WebSocket error: ${error.code ?? error.message}`)));
-    socket.on('close', () => {
-      const partial = latest || plain;
-      if (partial) succeed(partial);
-      else fail(new MetaError('closed', 'Connection closed before the reply completed'));
+    ws.on('error', (error) => { if (ws === socket) fail(new MetaError('socket', `WebSocket error: ${error.code ?? error.message}`)); });
+    ws.on('close', () => {
+      if (ws !== socket) return;
+      disconnect();
+      const partial = current?.latest || current?.plain;
+      if (partial) settle(null, partial);
+      else settle(new MetaError('closed', 'Connection closed before the reply completed'));
     });
-  });
+  }
+
+  return {
+    /** False once closed, or when Meta AI sent nothing to continue the chat with. */
+    get alive() {
+      return !closed && (turn === 0 || parentToken !== null);
+    },
+    close() {
+      closed = true;
+      disconnect();
+    },
+    send(prompt, { onText, onReasoning, signal } = {}) {
+      return new Promise((resolve, reject) => {
+        const aborted = () => signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' });
+        if (signal?.aborted) return reject(aborted());
+        if (closed) return reject(new MetaError('closed', 'The Meta AI chat is closed'));
+        if (turn > 0 && !parentToken) return reject(new MetaError('closed', 'Meta AI sent no continuation token, so the chat cannot go on. Turn chunking off.'));
+        current = {
+          prompt, onText, onReasoning, signal, resolve, reject,
+          responseId: randomUUID(), latest: '', plain: '', sentText: '', sentReasoning: '', reasoningState: { finished: [] },
+        };
+        current.onAbort = () => fail(aborted());
+        signal?.addEventListener('abort', current.onAbort, { once: true });
+        current.deadline = setTimeout(
+          () => fail(new MetaError('timeout', `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Meta AI`)),
+          timeoutMs,
+        );
+        if (!socket) connect();
+        else sendChat();
+        return undefined;
+      });
+    },
+  };
+}
+
+/** One prompt in a chat of its own. */
+export async function streamChat({ prompt, onText, onReasoning, signal, ...options }) {
+  const chat = openMetaChat(options);
+  try {
+    return await chat.send(prompt, { onText, onReasoning, signal });
+  } finally {
+    chat.close();
+  }
 }

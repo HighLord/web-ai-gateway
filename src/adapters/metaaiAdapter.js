@@ -1,8 +1,10 @@
 import { BaseAdapter } from './baseAdapter.js';
 import { ProviderError } from '../errors.js';
-import { streamChat, MetaError } from './metaai/client.js';
+import { openMetaChat, MetaError } from './metaai/client.js';
+import { normalizeActionReply } from './metaai/actionReply.js';
+import { ChatKeeper } from '../pipeline/keepChat.js';
 import { buildSessionFromCapture, missingSessionFields, isLoggedInSession, CAPTURE_ACTION } from './metaai/session.js';
-import { withThinkingInstruction, splitReply, makeDeltaTracker } from './metaai/thinking.js';
+import { withThinkingInstruction, splitReply, stripThinking, makeDeltaTracker } from './metaai/thinking.js';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -24,8 +26,9 @@ function toProviderError(error) {
 export class MetaAdapter extends BaseAdapter {
   /** `WebSocketImpl` is injectable so tests can use a different socket class. */
   constructor({ WebSocketImpl } = {}) {
-    super('metaai', { nativeStreaming: true, reasoning: 'native', maxConcurrency: 1 });
+    super('metaai', { nativeStreaming: true, reasoning: 'native', maxConcurrency: 1, ownsChunking: true, callStyle: 'json_action' });
     this.WebSocketImpl = WebSocketImpl;
+    this.chats = new ChatKeeper();
   }
 
   status(config, secrets = {}) {
@@ -51,45 +54,67 @@ export class MetaAdapter extends BaseAdapter {
     // Fake <thinking> tags only for signed-out sessions that asked for reasoning. Signed-in
     // traffic already has native chunk.5; injecting a second instruction would fight it.
     const loggedOutTags = !isLoggedInSession(secrets) && request.wantsReasoning;
-    const toolsPresent = (request.canonical?.tools ?? []).length > 0;
+    const tools = request.canonical?.toolChoice === 'none' ? [] : request.canonical?.tools ?? [];
     const prefix = typeof config.prefix === 'string' ? config.prefix.trim() : '';
-    const withPrefix = prefix && (!config.prefixToolsOnly || toolsPresent) ? `${prefix}\n\n${request.prompt}` : request.prompt;
+    const withPrefix = prefix && (!config.prefixToolsOnly || tools.length > 0) ? `${prefix}\n\n${request.prompt}` : request.prompt;
     const prompt = loggedOutTags ? withThinkingInstruction(withPrefix) : withPrefix;
     let raw = '';
-    const tracker = loggedOutTags
-      ? makeDeltaTracker((kind, delta) => {
-        if (kind === 'thinking') hooks.onReasoning?.(delta);
-        else hooks.onText?.(delta);
-      })
-      : null;
+    const tracker = makeDeltaTracker((kind, delta) => {
+      if (kind === 'thinking') hooks.onReasoning?.(delta);
+      else hooks.onText?.(delta);
+    });
+    // With commands on offer the whole reply is needed before any of it can be classified.
+    const stream = tools.length === 0;
 
     try {
-      const text = await streamChat({
-        session: secrets,
+      const text = await this.chats.run({
         prompt,
-        gatewayUrl: config.gatewayUrl,
-        timeoutMs: config.turnTimeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        onText: (delta) => {
-          if (!tracker) {
-            hooks.onText?.(delta);
-            return;
-          }
-          raw += delta;
-          const parts = splitReply(raw, { thinking: true, final: false });
-          tracker(parts.thinking, parts.answer);
-        },
-        onReasoning: (delta) => hooks.onReasoning?.(delta),
+        identity: JSON.stringify([secrets.userId, secrets.token, request.model]),
+        // Later transcripts show a command in this form, so it counts as already in the chat.
+        echo: (reply) => [...normalizeActionReply(reply, tools).matchAll(/<tool_call>(.*?)<\/tool_call>/g)]
+          .map(([, json]) => { const call = JSON.parse(json); return JSON.stringify({ run: call.name, with: call.arguments }); })
+          .join('\n'),
+        config,
+        chunking: request.chunking,
+        memory: request.memory,
+        systemPrompt: request.systemPrompt,
         signal,
-        WebSocketImpl: this.WebSocketImpl,
+        takeNotes: request.externalNotes,
+        onProgress: request.onProgress,
+        open: () => openMetaChat({
+          session: secrets,
+          gatewayUrl: config.gatewayUrl,
+          timeoutMs: config.turnTimeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          WebSocketImpl: this.WebSocketImpl,
+        }),
+        hooks: {
+          onText: stream ? (delta) => {
+            raw += delta;
+            const parts = splitReply(raw, { thinking: true, final: false });
+            tracker(parts.thinking, parts.answer);
+          } : undefined,
+          onReasoning: (delta) => hooks.onReasoning?.(delta),
+        },
       });
-      if (loggedOutTags) {
+      if (stream) {
         const parts = splitReply(text, { thinking: true, final: true });
         tracker(parts.thinking, parts.answer);
         return { text: parts.answer };
       }
-      return { text };
+      const { thinking, answer } = stripThinking(text);
+      // Signed-in sessions already send reasoning on its own channel.
+      if (thinking && loggedOutTags) hooks.onReasoning?.(thinking);
+      return { text: normalizeActionReply(answer, tools) };
     } catch (error) {
       throw toProviderError(error);
     }
+  }
+
+  newChat() {
+    this.chats.newChat();
+  }
+
+  async dispose() {
+    this.chats.dispose();
   }
 }

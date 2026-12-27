@@ -9,19 +9,19 @@
   ],
   "gatewayUrl": "wss://gateway.meta.ai/ws/clippy",
   "turnTimeoutMs": 120000,
-  "toolDescLimit": 300,
+  "toolDescLimit": 3000,
   "paramDescLimit": 120,
-  "prefix": "You are conversing with me through an Agent Harness.\nyour default tools does not work in the harness.\nuse the provided harness tools",
+  "prefix": "",
   "prefixToolsOnly": false,
   "limits": {
-    "maxConcurrent": 1,
+    "maxConcurrent": 3,
     "minIntervalMs": 0,
     "maxQueueLength": 10
   },
-  "exposeReasoning": false,
+  "exposeReasoning": true,
   "memoryMode": "inherit",
   "skillsMode": "inherit",
-  "instructions": "",
+  "instructions": "When the user asks you to carry out an action, write out a command in plain text not pasted clipboard.\nwrite the command in json format the way user pasted system has listed but strip out the <tool_call> tag.\ni will see the command and determine what code you want me to run on my system then run it and paste the results back to you for your action. \nEvery other thing is for your information and context.\n",
   "overrides": {
     "chunking": {
       "enabled": true,
@@ -37,5 +37,11 @@
       "enabled": true,
       "handoffMs": 5000
     }
-  }
+  },
+  "callStyle": "json_action",
+  "callInstructions": "",
+  "keepChatOpen": false,
+  "keepChatSend": "unsent",
+  "keepChatUnsentRetries": 5,
+  "keepChatLastBatches": 2
 }

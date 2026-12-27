@@ -1,6 +1,8 @@
 let chromium;
 let env = {};
 export function setChromium(next) { chromium = next; }
+import { readNidLimit, writeNidLimit } from './nidCount.js';
+import { withSaved, roomBesideMemory } from '../../../pipeline/memory.js';
 import { SELECTORS } from './selectors.js';
 import fs from 'fs/promises';
 import path from 'path';
@@ -111,7 +113,6 @@ const CAPTCHA_POLL_INTERVAL_MS = 1000;
 const INTERRUPTED_RETRIES = 1;
 // Set DEBUG_ANSWER=true to log how much of each answer is dropped by cleanup.
 let DEBUG_ANSWER;
-// Set DELETE_NID_COOKIE=true to delete Google's "NID" cookie once per new API chat, before its first send.
 // KEEP_BROWSER_ON_LIMIT=true (default): when Google shows the usage-limit notice, do not restart
 // the browser and do not close the tab that hit it.
 const isKeepOnLimit = () => String(env.KEEP_BROWSER_ON_LIMIT ?? 'true').trim().toLowerCase() !== 'false';
@@ -119,12 +120,31 @@ const isNidDeletionEnabled = () => String(env.DELETE_NID_COOKIE ?? '').trim().to
 // NEW_THREAD_IN_SAME_TAB=true: instead of opening a new tab for every chat, a finished tab is kept
 // and its "New thread" button is clicked. Read on every use, so editing it needs no restart of the client.
 const isNewThreadInSameTab = () => String(env.NEW_THREAD_IN_SAME_TAB ?? '').trim().toLowerCase() === 'true';
-// With NEW_THREAD_IN_SAME_TAB on and DELETE_NID_COOKIE=true, the NID cookie is deleted and the page
-// refreshed once every this many chats (each chat counts, not each batch of messages). Minimum 1.
-const nidResetEveryChats = () => {
-	const parsed = Number.parseInt(env.NID_RESET_EVERY_CHATS ?? '', 10);
-	return Number.isFinite(parsed) && parsed >= 1 ? parsed : 5;
+// DELETE_NID_COOKIE is the master switch. NID_DELETE_MODE picks what is counted:
+//   batch: delete once every NID_RESET_EVERY_BATCHES batches, which can land in the middle of a chat.
+//   chats: delete once every NID_RESET_EVERY_CHATS new chats, before the chat opens.
+const NID_MODE_BATCH = 'batch';
+const NID_MODE_CHATS = 'chats';
+const DEFAULT_NID_RESET_EVERY = 5;
+// Fresh tabs one request may use when the NID-deleted text keeps coming back.
+const NID_RECOVERY_ATTEMPTS = 2;
+// How much other text may surround the NID-deleted text before it counts as part of a real answer.
+const NID_NOTICE_MARGIN_CHARS = 300;
+const nidDeleteMode = () => (env.NID_DELETE_MODE === NID_MODE_CHATS ? NID_MODE_CHATS : NID_MODE_BATCH);
+// Retries of a batch are not counted. Minimum 1.
+const readNidInterval = (name) => {
+	const parsed = Number.parseInt(env[name] ?? '', 10);
+	return Number.isFinite(parsed) && parsed >= 1 ? parsed : DEFAULT_NID_RESET_EVERY;
 };
+// The text the user pasted in Settings, or '' when recovery does not apply.
+// An interval of 0 means "auto": count the messages sent until the session times out, then delete
+// one message earlier than that from then on.
+const isNidAuto = () => isNidDeletionEnabled()
+	&& String(env[nidDeleteMode() === NID_MODE_CHATS ? 'NID_RESET_EVERY_CHATS' : 'NID_RESET_EVERY_BATCHES']).trim() === '0';
+// A timeout sooner than this says nothing about a message limit (for example a tab left idle).
+const MIN_LEARNED_NID_COUNT = 2;
+const nidExpiredNotice = () =>
+	isNidDeletionEnabled() && nidDeleteMode() === NID_MODE_BATCH ? String(env.NID_DELETED_TEXT ?? '').trim() : '';
 
 // Matches Google's "Something went wrong and an AI response wasn't generated." failure notice.
 let GENERATION_ERROR_PATTERN;
@@ -189,6 +209,13 @@ export class CompletionTimeoutError extends Error {
 	constructor(timeoutMs, reason = '') {
 		super(`AI Mode response did not complete within ${timeoutMs}ms${reason}`);
 		this.name = 'CompletionTimeoutError';
+	}
+}
+
+export class NidExpiredError extends Error {
+	constructor() {
+		super('Google AI Mode showed the NID-deleted text.');
+		this.name = 'NidExpiredError';
 	}
 }
 
@@ -904,8 +931,9 @@ function captureCompletionSnapshot({
 		};
 	};
 
-	// Search from the bottom: earlier turns stay in the DOM with their own replies.
-	for (let i = blocks.length - 1; i >= 0; i--) {
+	// Search from the bottom, and only past the turns that were there before this send: messages can
+	// all start alike (saved memory), so an earlier turn's shortened header could match this one.
+	for (let i = blocks.length - 1; i >= minBlockIndex; i--) {
 		const userNode = blocks[i].querySelector(selectors.userText);
 
 		if (matchesExpected(normalize(userNode?.innerText))) {
@@ -934,6 +962,42 @@ function captureCompletionSnapshot({
 		readyAnnounced,
 		rejected: isRejected(null)
 	};
+}
+
+/**
+ * Runs inside the page (Playwright serialises it), so it may only use page globals and its argument.
+ * Looks for the NID-deleted text. The counts let the caller ignore copies that were on the page
+ * before the send, and the message that was sent is never searched.
+ */
+export function readNidNotice({ selectors, notice, margin, minBlockIndex = 0 }) {
+	const fold = (value) =>
+		String(value ?? '')
+			.replace(/[\u2018\u2019]/g, "'")
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toLowerCase();
+	const needle = fold(notice);
+	const count = (text) => text.split(needle).length - 1;
+	const page = fold(document.body?.innerText);
+	const blocks = [...document.querySelectorAll(selectors.conversationBlocks)];
+	const outside = blocks.reduce((text, block) => text.replace(fold(block.innerText), ' '), page);
+	const hasNewTurn = blocks.length > minBlockIndex;
+
+	let inNewTurn = false;
+
+	if (hasNewTurn) {
+		const block = blocks.at(-1);
+		// A long answer that merely quotes the text is not the notice.
+		const isShortNotice = (text) => text.length <= needle.length + margin && text.includes(needle);
+		const reply = fold(block.querySelector(selectors.botReply)?.innerText);
+		const sent = fold(block.querySelector(selectors.userText)?.innerText);
+		const whole = fold(block.innerText);
+		const at = sent ? whole.lastIndexOf(sent) : -1;
+
+		inNewTurn = isShortNotice(reply) || (at >= 0 && isShortNotice(whole.slice(at + sent.length)));
+	}
+
+	return { hasNewTurn, inNewTurn, pageCount: count(page), outsideCount: count(outside) };
 }
 
 export class AiModeClient {
@@ -971,10 +1035,18 @@ export class AiModeClient {
 		// Set while the browser is being closed and started again.
 		this.restartPromise = null;
 
-		// NEW_THREAD_IN_SAME_TAB: finished tabs waiting to be reused, and how many chats have been
-		// started since the NID cookie was last deleted (or since the browser started).
+		// NEW_THREAD_IN_SAME_TAB: finished tabs waiting to be reused.
 		this.idleTabs = [];
+		// Sent or opened since the NID cookie was last deleted (or since the browser started).
+		this.batchesSinceNidReset = 0;
 		this.chatsSinceNidReset = 0;
+		// Every message entered in a chat (batches, follow-ups, resends) since the last delete.
+		this.messagesSinceNidReset = 0;
+		// Where the auto count is saved. Without a path it lasts only as long as this client.
+		this.nidStateFile = options.nidStateFile ?? null;
+		this.learnedNidCount = null;
+		// Tabs loaded with a deleted NID. They are closed once a replacement tab exists.
+		this.staleTabs = [];
 
 		// Active mid-batch API session and parked handoff session for immediate user steering.
 		this.activeSession = null;
@@ -1021,6 +1093,10 @@ export class AiModeClient {
 			}
 
 			this.context.setDefaultTimeout(10000);
+			// A profile kept on disk still holds the last run's NID: drop it before the first chat.
+			if (isNidDeletionEnabled()) await this.deleteNidCookie('server start');
+			this.batchesSinceNidReset = 0;
+			this.chatsSinceNidReset = 0;
 			const opened = this.context;
 			opened.on('close', () => {
 				if (this.context !== opened) return;
@@ -1028,6 +1104,7 @@ export class AiModeClient {
 				this.context = null;
 				this.chats.clear();
 				this.idleTabs = [];
+				this.staleTabs = [];
 				this.kept = null;
 				this.captchaState = null;
 			});
@@ -1036,7 +1113,9 @@ export class AiModeClient {
 				`[${nowIso()}] [INIT] DELETE_NID_COOKIE=${isNidDeletionEnabled() ? 'on' : 'off'}, ` +
 				`KEEP_BROWSER_ON_LIMIT=${isKeepOnLimit() ? 'on' : 'off'}, ` +
 				`NEW_THREAD_IN_SAME_TAB=${isNewThreadInSameTab() ? 'on' : 'off'}, ` +
-				`NID_RESET_EVERY_CHATS=${nidResetEveryChats()}`
+				`NID_DELETE_MODE=${nidDeleteMode()}, ` +
+				`NID_RESET_EVERY_BATCHES=${readNidInterval('NID_RESET_EVERY_BATCHES')}, ` +
+				`NID_RESET_EVERY_CHATS=${readNidInterval('NID_RESET_EVERY_CHATS')}`
 			);
 		} catch (error) {
 			console.error(`[${nowIso()}] [ERROR] [INIT] Failed to initialize browser context`);
@@ -1076,7 +1155,9 @@ export class AiModeClient {
 			this.chats.clear();
 			this.kept = null;
 			this.idleTabs = [];
+			this.batchesSinceNidReset = 0;
 			this.chatsSinceNidReset = 0;
+			this.staleTabs = [];
 			this.captchaState = null;
 
 			await this.close();
@@ -1124,7 +1205,7 @@ export class AiModeClient {
 
 	/**
 	 * Deletes the "NID" cookie (every domain/path it exists on) when DELETE_NID_COOKIE=true.
-	 * Called once per new API chat, right before its first send. Always logs what it did
+	 * Called right before a new batch is sent. Always logs what it did
 	 * (never cookie values), so a missing log line means this code did not run at all.
 	 */
 	async deleteNidCookie(reason = '') {
@@ -1145,6 +1226,8 @@ export class AiModeClient {
 			console.error(`${tag} NID deletion skipped: no browser context.`);
 			return;
 		}
+
+		this.messagesSinceNidReset = 0;
 
 		try {
 			const findNid = async () => (await this.context.cookies()).filter((cookie) => cookie.name === 'NID');
@@ -1183,6 +1266,103 @@ export class AiModeClient {
 		} catch (error) {
 			console.error(`${tag} Could not delete the NID cookie: ${error.message}`);
 		}
+	}
+
+	/**
+	 * Batch mode: counts a new batch and deletes the NID cookie first when one is due. The page is not
+	 * reloaded. `skipDelete` is for a resend that follows a deletion: deleting again part way through
+	 * would fail the resend at the same batch forever.
+	 */
+	async resetNidForNewBatch({ skipDelete = false } = {}) {
+		if (!isNidDeletionEnabled()) {
+			// deleteNidCookie does nothing but log once when deletion is off.
+			await this.deleteNidCookie('new batch');
+			return;
+		}
+
+		if (isNidAuto() || nidDeleteMode() !== NID_MODE_BATCH) return;
+
+		if (!skipDelete && this.batchesSinceNidReset >= readNidInterval('NID_RESET_EVERY_BATCHES')) {
+			await this.deleteNidCookie(`${this.batchesSinceNidReset} batches since the last reset`);
+			this.batchesSinceNidReset = 0;
+		}
+
+		this.batchesSinceNidReset += 1;
+	}
+
+	/** Chats mode: deletes the NID cookie before a new chat when one is due. */
+	async resetNidForNewChat() {
+		if (!isNidDeletionEnabled() || isNidAuto() || nidDeleteMode() !== NID_MODE_CHATS) return;
+		if (this.chatsSinceNidReset < readNidInterval('NID_RESET_EVERY_CHATS')) return;
+
+		await this.deleteNidCookie(`${this.chatsSinceNidReset} chats since the last reset`);
+		this.chatsSinceNidReset = 0;
+		// An open tab still holds the old session, so it is not reused.
+		this.retireIdleTabs();
+	}
+
+	nidCount() {
+		return this.nidStateFile ? readNidLimit(this.nidStateFile) : this.learnedNidCount;
+	}
+
+	/** Auto mode: delete before the message that would reach the saved count. */
+	async resetNidBeforeMessage() {
+		if (!isNidAuto()) return;
+		const limit = this.nidCount();
+		if (!limit || this.messagesSinceNidReset < limit - 1) return;
+
+		await this.deleteNidCookie(`${this.messagesSinceNidReset} messages sent, timeout seen after ${limit}`);
+		this.messagesSinceNidReset = 0;
+	}
+
+	/** Auto mode: the last message entered got "Your session timed out". Save how many went before it. */
+	async noteSessionTimeout() {
+		if (!isNidAuto()) return;
+		const answered = Math.max(0, this.messagesSinceNidReset - 1);
+
+		if (answered >= MIN_LEARNED_NID_COUNT) {
+			this.learnedNidCount = answered;
+			if (this.nidStateFile) writeNidLimit(this.nidStateFile, answered);
+			console.log(`[${nowIso()}] [COOKIE] Auto count saved: ${answered} messages before the session timed out.`);
+		} else {
+			console.log(`[${nowIso()}] [COOKIE] Session timed out after ${answered} message(s): too few to count, saved value kept.`);
+		}
+
+		await this.deleteNidCookie('session timed out');
+		this.messagesSinceNidReset = 0;
+	}
+
+	retireIdleTabs() {
+		this.staleTabs.push(...this.idleTabs);
+		this.idleTabs = [];
+	}
+
+	/** Forgets a chat whose session is dead. Its tab is closed when the replacement opens. */
+	retireChat(chatId) {
+		const page = this.chats.get(chatId)?.page;
+		if (page) this.staleTabs.push(page);
+		this.chats.delete(chatId);
+		if (this.kept?.chatId === chatId) this.kept = null;
+	}
+
+	async closeStaleTabs() {
+		const stale = this.staleTabs.splice(0);
+		await Promise.all(stale.map((page) => page.close().catch((error) => {
+			console.error(`[${nowIso()}] [COOKIE] Could not close an old tab: ${error.message}`);
+		})));
+	}
+
+	/** The NID-deleted text appeared: delete the cookie again so the resend starts clean in a new tab. */
+	async recoverFromExpiredNid(attempt) {
+		console.log(
+			`[${nowIso()}] [COOKIE] NID-deleted text detected. Deleting NID and sending everything again ` +
+			`in a new tab (attempt ${attempt} of ${NID_RECOVERY_ATTEMPTS}).`
+		);
+
+		await this.deleteNidCookie('NID-deleted text');
+		this.batchesSinceNidReset = 0;
+		this.chatsSinceNidReset = 0;
+		this.retireIdleTabs();
 	}
 
 	/** Opens a tab on AI Mode, reusing an existing tab in single-tab mode so no extra tab opens. */
@@ -1229,10 +1409,12 @@ export class AiModeClient {
 		return true;
 	}
 
-	async openFreshPage() {
-		const existing = isKeepChatOpen() ? this.pickReusablePage() : null;
+	async openFreshPage({ forceNewTab = false } = {}) {
+		const existing = !forceNewTab && isKeepChatOpen() ? this.pickReusablePage() : null;
 		const page = existing ?? await this.context.newPage();
 		this.attachPageLogging(page);
+		// Only after the new tab exists: closing the last tab would close the browser window.
+		if (forceNewTab) await this.closeStaleTabs();
 
 		await page.goto(AIMODE_URL, {
 			waitUntil: 'domcontentloaded',
@@ -1295,33 +1477,17 @@ export class AiModeClient {
 		let page;
 
 		try {
-			if (isSingleTabMode()) {
+			await this.resetNidForNewChat();
+
+			if (this.staleTabs.length) {
+				page = await this.openFreshPage({ forceNewTab: true });
+			} else if (isSingleTabMode()) {
 				page = this.takeIdleTab();
-				const nidResetDue = isNidDeletionEnabled() && this.chatsSinceNidReset >= nidResetEveryChats();
-
-				if (page && nidResetDue) {
-					// Every N chats: delete NID, then refresh the tab instead of clicking "New thread".
-					await this.deleteNidCookie(`${this.chatsSinceNidReset} chats since the last reset`);
-					this.chatsSinceNidReset = 0;
-
-					console.log(`[${nowIso()}] [THREAD] Refreshing the tab after the NID reset.`);
-
-					await page.goto(AIMODE_URL, {
-						waitUntil: 'domcontentloaded',
-						timeout: PAGE_LOAD_TIMEOUT_MS
-					});
-				} else if (page) {
+				if (page) {
 					await this.startNewThread(page);
 				} else {
-					if (nidResetDue) {
-						await this.deleteNidCookie(`${this.chatsSinceNidReset} chats since the last reset`);
-						this.chatsSinceNidReset = 0;
-					}
-
 					page = await this.openFreshPage();
 				}
-
-				this.chatsSinceNidReset += 1;
 			} else {
 				page = await this.openFreshPage();
 			}
@@ -1346,6 +1512,7 @@ export class AiModeClient {
 				page,
 				createdAt
 			});
+			this.chatsSinceNidReset += 1;
 
 			return {
 				chatId,
@@ -1533,27 +1700,24 @@ export class AiModeClient {
 
 	/**
 	 * firstOfApiChat: true only for the first message of a new chat started by an API request.
-	 * That one send gets the NID deletion and the refresh-on-session-timeout recovery; every other
-	 * send (later chunks, the chat UI) is left alone.
+	 * That one send gets the refresh-on-session-timeout recovery.
 	 */
-	async sendMessage(chatId, message, { firstOfApiChat = false, signal = null, onSubmitted = null } = {}) {
+	async sendMessage(chatId, text, { firstOfApiChat = false, signal = null, onSubmitted = null, memory = '', systemPrompt = '' } = {}) {
+		const message = withSaved(text, memory, systemPrompt);
 		this.assertNotLimited();
 
 		if (signal?.aborted) {
 			throw new RequestAbortedError();
 		}
 
-		// Once per new API chat: the tab is open and loaded, so delete NID right before the first send.
-		// (In NEW_THREAD_IN_SAME_TAB mode the NID is handled every NID_RESET_EVERY_CHATS chats in newChat.)
-		if (firstOfApiChat && !isNewThreadInSameTab()) {
-			await this.deleteNidCookie('new API chat, before the first send');
-		}
-
 		const chat = this.getChat(chatId);
 		const { page } = chat;
 
 		try {
+			await this.resetNidBeforeMessage();
+			const nidBaseline = await this.readNidBaseline(page);
 			const blocksBeforeSend = await this.submitMessage(page, message);
+			this.messagesSinceNidReset += 1;
 			onSubmitted?.();
 
 			let completion;
@@ -1561,9 +1725,15 @@ export class AiModeClient {
 
 			for (let refreshes = 0; ; refreshes++) {
 				try {
-					completion = await this.waitForCompletionMarker(page, message, waitFromBlock, { signal });
+					completion = await this.waitForCompletionMarker(page, message, waitFromBlock, { signal, nidBaseline });
 					break;
 				} catch (error) {
+					// The pasted NID-deleted text can be Google's timeout notice itself. It is read first,
+					// so it has to be counted here or auto mode never learns a count.
+					const timedOut = error instanceof SessionExpiredError
+						|| (error instanceof NidExpiredError && isSessionExpiredText(nidExpiredNotice()));
+					if (timedOut) await this.noteSessionTimeout();
+
 					if (
 						!firstOfApiChat ||
 						!(error instanceof SessionExpiredError) ||
@@ -1574,11 +1744,15 @@ export class AiModeClient {
 					}
 
 					waitFromBlock = await this.refreshAfterSessionTimeout(page, message, refreshes + 1);
+					this.messagesSinceNidReset += 1;
 				}
 			}
 
 			const conversation = await this.readConversation(chatId);
 			const lastMessage = conversation.at(-1) ?? null;
+
+			// The notice can also arrive as the reply itself; the caller raises the error.
+			if (isSessionExpiredText(lastMessage?.botText)) await this.noteSessionTimeout();
 
 			if (isGenerationErrorText(lastMessage?.botText)) {
 				throw new GenerationFailedError(lastMessage.botText);
@@ -1592,7 +1766,7 @@ export class AiModeClient {
 				lastMessage
 			};
 		} catch (error) {
-			if (error instanceof CaptchaRequiredError || error instanceof RequestAbortedError) {
+			if (error instanceof CaptchaRequiredError || error instanceof RequestAbortedError || error instanceof NidExpiredError) {
 				throw error;
 			}
 
@@ -1608,11 +1782,33 @@ export class AiModeClient {
 		}
 	}
 
+	/** What the page already shows of the NID-deleted text, taken before a send. */
+	async readNidBaseline(page) {
+		const notice = nidExpiredNotice();
+		if (!notice) return null;
+
+		return page.evaluate(readNidNotice, { selectors: SELECTORS, notice, margin: NID_NOTICE_MARGIN_CHARS });
+	}
+
+	async throwIfNidExpired(page, baseline, minBlockIndex) {
+		const notice = nidExpiredNotice();
+		if (!notice || !baseline) return;
+
+		const seen = await page.evaluate(readNidNotice, {
+			selectors: SELECTORS, notice, margin: NID_NOTICE_MARGIN_CHARS, minBlockIndex
+		});
+		const expired = seen.hasNewTurn
+			? seen.inNewTurn || seen.outsideCount > baseline.outsideCount
+			: seen.pageCount > baseline.pageCount;
+
+		if (expired) throw new NidExpiredError();
+	}
+
 	async waitForCompletionMarker(
 		page,
 		expectedUserText,
 		minBlockIndex = 0,
-		{ maxMs = COMPLETION_TIMEOUT_MS, idleMs = COMPLETION_IDLE_TIMEOUT_MS, signal = null } = {}
+		{ maxMs = COMPLETION_TIMEOUT_MS, idleMs = COMPLETION_IDLE_TIMEOUT_MS, signal = null, nidBaseline = null } = {}
 	) {
 		const start = Date.now();
 
@@ -1644,6 +1840,9 @@ export class AiModeClient {
 				if (this.isCaptchaPage(page)) {
 					throw this.raiseCaptcha(page);
 				}
+
+				// Checked first: the pasted text may also match a session or generation-error pattern.
+				await this.throwIfNidExpired(page, nidBaseline, minBlockIndex);
 
 				const snapshot = await page.evaluate(captureCompletionSnapshot, {
 					selectors: SELECTORS,
@@ -1723,6 +1922,7 @@ export class AiModeClient {
 				error instanceof UsageLimitError ||
 				error instanceof SessionExpiredError ||
 				error instanceof GenerationFailedError ||
+				error instanceof NidExpiredError ||
 				error instanceof RequestAbortedError
 			) {
 				throw error;
@@ -2000,7 +2200,7 @@ export class AiModeClient {
 		return job.subscribe({ signal, onInterim });
 	}
 
-	async runAsk(prompt, { systemPrompt = '', signal = null, conversationMessages = null, tools = [], job = null, externalNotes = null, onProgress = null } = {}) {
+	async runAsk(prompt, { memory = '', systemPrompt = '', signal = null, conversationMessages = null, tools = [], job = null, externalNotes = null, onProgress = null } = {}) {
 		// Fail fast: do not queue (or open tabs) while the usage limit is active.
 		this.assertNotLimited();
 
@@ -2046,6 +2246,7 @@ export class AiModeClient {
 			}
 
 			const parked = this.claimSteerableSession();
+			let nidRecoveries = 0;
 
 			if (parked) {
 				// A chat paused for one steering request is never taken over by another request.
@@ -2055,12 +2256,20 @@ export class AiModeClient {
 					: null;
 
 				if (steeringText && this.chats.has(parked.chatId)) {
-					return await this.askSteered(parked, steeringText, {
-						systemPrompt: systemPrompt || parked.systemPrompt,
-						tools: tools.length > 0 ? tools : parked.tools,
-						conversationMessages,
-						signal
-					});
+					try {
+						return await this.askSteered(parked, steeringText, {
+							memory,
+							systemPrompt: systemPrompt || parked.systemPrompt,
+							tools: tools.length > 0 ? tools : parked.tools,
+							conversationMessages,
+							signal
+						});
+					} catch (error) {
+						if (!(error instanceof NidExpiredError)) throw error;
+						// The prompt holds the whole conversation, so it is sent from scratch below.
+						nidRecoveries += 1;
+						await this.recoverFromExpiredNid(nidRecoveries);
+					}
 				}
 
 				// Parked session wasn't applicable (e.g. 0 batches sent or unrelated request); clean it up.
@@ -2075,8 +2284,18 @@ export class AiModeClient {
 				const generation = this.generation;
 
 				try {
-					return await this.askOnce(prompt, systemPrompt, { signal, conversationMessages, tools, job, externalNotes, onProgress, checkChat });
+					return await this.askOnce(prompt, systemPrompt, {
+						memory,
+						signal, conversationMessages, tools, job, externalNotes, onProgress, checkChat,
+						hasFreshNid: nidRecoveries > 0
+					});
 				} catch (error) {
+					if (error instanceof NidExpiredError && nidRecoveries < NID_RECOVERY_ATTEMPTS) {
+						nidRecoveries += 1;
+						await this.recoverFromExpiredNid(nidRecoveries);
+						continue;
+					}
+
 					if (error instanceof ChatLostError) {
 						checkChat = false; // restart once; never loop on a page that hides old turns
 						continue;
@@ -2144,12 +2363,12 @@ export class AiModeClient {
 		}, { priority: isSteering });
 	}
 
-	planMessageParts(prompt, systemPrompt = '') {
+	planMessageParts(prompt, systemPrompt = '', memory = '') {
 		return planMessageParts(prompt, {
 			systemPrompt,
-			thresholdChars: CHUNK_THRESHOLD_CHARS,
+			thresholdChars: roomBesideMemory(CHUNK_THRESHOLD_CHARS, memory, systemPrompt),
 			wordsPerPart: CHUNK_SIZE_WORDS,
-			maxChars: CHUNK_MAX_CHARS,
+			maxChars: roomBesideMemory(CHUNK_MAX_CHARS, memory, systemPrompt),
 			keyword: CHUNK_END_KEYWORD
 		});
 	}
@@ -2170,8 +2389,19 @@ export class AiModeClient {
 	}
 
 	/** The kept chat if its tab is still open and still shows its thread, else null. */
+	/** The dashboard's "New chat": the next request leaves the kept chat and sends everything. */
+	requestNewChat() {
+		// Only marked here, because a reply may still be arriving in that chat.
+		if (this.kept) this.kept.stale = true;
+	}
+
 	async usableKeptChat() {
 		if (!this.kept) return null;
+		if (this.kept.stale) {
+			await this.discardChat(this.kept.chatId, { force: true, reuse: true });
+			this.kept = null;
+			return null;
+		}
 		const chat = this.chats.get(this.kept.chatId);
 		if (chat && !chat.page.isClosed()) {
 			if (this.isCaptchaPage(chat.page)) throw this.raiseCaptcha(chat.page);
@@ -2198,7 +2428,7 @@ export class AiModeClient {
 		return null;
 	}
 
-	async askSteered(parked, steeringText, { systemPrompt = '', tools = [], conversationMessages = null, signal = null } = {}) {
+	async askSteered(parked, steeringText, { memory = '', systemPrompt = '', tools = [], conversationMessages = null, signal = null } = {}) {
 		let chatId = parked.chatId;
 		let succeeded = false;
 		const controller = new AbortController();
@@ -2248,6 +2478,8 @@ export class AiModeClient {
 				try {
 					const { lastMessage } = await this.sendMessage(chatId, messageToSend, {
 						firstOfApiChat: false,
+						memory,
+						systemPrompt,
 						signal: controller.signal
 					});
 
@@ -2282,6 +2514,11 @@ export class AiModeClient {
 				chatId = null;
 			}
 
+			if (error instanceof NidExpiredError && chatId) {
+				this.retireChat(chatId);
+				chatId = null;
+			}
+
 			if (error instanceof CaptchaRequiredError && chatId) {
 				this.chats.delete(chatId);
 				chatId = null;
@@ -2308,7 +2545,7 @@ export class AiModeClient {
 		}
 	}
 
-	async askOnce(prompt, systemPrompt = '', { signal = null, conversationMessages = null, tools = [], job = null, externalNotes = null, onProgress = null, checkChat = true } = {}) {
+	async askOnce(prompt, systemPrompt = '', { memory = '', signal = null, conversationMessages = null, tools = [], job = null, externalNotes = null, onProgress = null, checkChat = true, hasFreshNid = false } = {}) {
 		// Requests that were already queued when the limit hit end up here.
 		this.assertNotLimited();
 		await this.assertNoPendingCaptcha();
@@ -2346,7 +2583,7 @@ export class AiModeClient {
 				if (keep) this.kept = { chatId, lastPrompt: null, history: [], expectedTurns: 0 };
 			}
 
-			let plan = this.planMessageParts(prompt, systemPrompt);
+			let plan = this.planMessageParts(prompt, systemPrompt, memory);
 
 			if (keep) {
 				const state = !reused ? 'new chat, sending everything' : this.kept.history?.length ? 'reusing the open chat' : 'this chat has received nothing yet, sending everything';
@@ -2364,7 +2601,7 @@ export class AiModeClient {
 					isUnsentContinuation = true;
 					const fresh = unsentText(this.kept.history ?? [], prompt);
 					currentUnsentHeader = buildUnsentHeader(0);
-					plan = this.planMessageParts(`${currentUnsentHeader}\n${fresh}`, systemPrompt);
+					plan = this.planMessageParts(`${currentUnsentHeader}\n${fresh}`, systemPrompt, memory);
 					console.log(`[${nowIso()}] [KEEP] Sending ${fresh.length} of ${prompt.length} chars; the rest is already in this chat.`);
 				}
 				console.log(`[${nowIso()}] [KEEP] Sending ${plan.parts.length} batch(es).`);
@@ -2434,6 +2671,7 @@ export class AiModeClient {
 				if (Number.isFinite(turns) && turns >= 0) this.kept.expectedTurns = turns;
 			};
 			const generationRetries = new Array(total).fill(0);
+			const startedBatches = new Set();
 			const usedVariants = Array.from({ length: total }, () => new Set([0]));
 			const currentVariants = new Array(total).fill(0);
 
@@ -2490,10 +2728,18 @@ export class AiModeClient {
 				for (const note of externalNotes?.() ?? []) plan.parts[index] += `\nAdditional user instruction: ${note}`;
 				const messageToSend = buildBatchMessage(index, currentVariants[index]);
 
+				// A retry or resend of the same batch is not a new batch.
+				if (!startedBatches.has(index)) {
+					startedBatches.add(index);
+					await this.resetNidForNewBatch({ skipDelete: hasFreshNid });
+				}
+
 				try {
 					if (goodTurns > 0) await verifyChat(goodTurns);
 					({ lastMessage } = await this.sendMessage(chatId, messageToSend, {
 						firstOfApiChat: !reused && index === 0,
+						memory,
+						systemPrompt,
 						signal: controller.signal
 					}));
 					// The reply must sit below the earlier turns, not alone in a fresh chat.
@@ -2671,6 +2917,8 @@ export class AiModeClient {
 					try {
 						({ lastMessage } = await this.sendMessage(chatId, wrapSinglePrompt(followUp, variant), {
 							firstOfApiChat: false,
+							memory,
+							systemPrompt,
 							signal: controller.signal
 						}));
 						break;
@@ -2700,6 +2948,10 @@ export class AiModeClient {
 				console.error(`[${nowIso()}] [CHAT_LOST] ${error.message} Starting a new chat and sending everything.`);
 				await this.discardChat(chatId, { force: true, reuse: true });
 				this.kept = null;
+				chatId = null;
+			}
+			if (error instanceof NidExpiredError && chatId) {
+				this.retireChat(chatId);
 				chatId = null;
 			}
 			if (this.kept && this.kept.chatId === chatId) {

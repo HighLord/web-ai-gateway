@@ -96,6 +96,24 @@ const CHUNK_GROUP = {
   ],
 };
 
+const KEEP_CHAT_GROUP = {
+  id: 'keep-chat',
+  title: 'Keep chat open',
+  help: 'All batches of one request always go into one chat. This also sends follow-ups into it until you press New chat.',
+  fields: [
+    { path: 'keepChatOpen', type: 'toggle', label: 'Keep one chat open', help: 'Off starts a new chat for every request.' },
+    { path: 'keepChatSend', type: 'select', label: 'Follow-ups send', options: [{ value: 'unsent', label: 'unsent' }, { value: 'last_batches', label: 'last_batches' }], help: 'unsent: only text this chat has not received. last_batches: the last batches of the whole prompt.' },
+    { path: 'keepChatUnsentRetries', type: 'number', label: 'Retries for unsent follow-ups', min: 0 },
+    { path: 'keepChatLastBatches', type: 'number', label: 'Batches sent per follow-up', min: 1, help: 'Only with last_batches.' },
+  ],
+};
+
+const COPILOT_KEEP_CHAT_GROUP = {
+  ...KEEP_CHAT_GROUP,
+  help: 'Follow-ups go into the same chat and carry only text it has not received, until you press New chat.',
+  fields: KEEP_CHAT_GROUP.fields.filter((field) => ['keepChatOpen', 'keepChatUnsentRetries'].includes(field.path)),
+};
+
 export const PROVIDER_PAGES = {
   copilot: {
     title: 'Copilot',
@@ -114,6 +132,7 @@ export const PROVIDER_PAGES = {
         ],
       },
       CHUNK_GROUP,
+      COPILOT_KEEP_CHAT_GROUP,
     ],
   },
   googleai: {
@@ -134,9 +153,12 @@ export const PROVIDER_PAGES = {
           { path: 'gatewayUrl', type: 'text', label: 'Gateway URL' },
           { path: 'toolDescLimit', type: 'number', label: 'Shorten tool descriptions', min: 0 },
           { path: 'paramDescLimit', type: 'number', label: 'Shorten parameter descriptions', min: 0 },
+          { path: 'callStyle', type: 'select', label: 'Command format', options: [{ value: 'json_action', label: 'JSON block (Meta AI accepts this)' }, { value: 'tags', label: '<tool_call> tags' }] },
+          { path: 'callInstructions', type: 'textarea', label: 'Command instructions', help: 'JSON block only. Tells the model how to write a command. Empty sends no format instruction.' },
         ],
       },
       CHUNK_GROUP,
+      KEEP_CHAT_GROUP,
     ],
   },
 };

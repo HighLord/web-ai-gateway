@@ -1,11 +1,40 @@
 /**
  * Google AI Mode sometimes writes a tool call as bare JSON, often with unescaped quotes and
  * backslashes. This rewrites such calls as <tool_call> blocks so the gateway parser can read them.
- * Only names of tools in the request are accepted.
+ * Only tools in the request are run. A known invented name (see ALIASES) is translated to one of them.
  */
 // What may follow the last string of a call: its closing braces, then a new line, a tag, a fence or a new sentence.
 const END_OF_CALL = /^\s*\}\s*\}(?=[ \t]*(?:$|[\r\n<\[`]|Use code|\{\s*"name")|[ \t]+[A-Z][a-z])/;
 const ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+
+// Google AI Mode invents `edit_file` although Hermes offers `patch`, so the call would never run.
+const ALIASES = Object.freeze({
+  edit_file: {
+    target: 'patch',
+    params: { path: 'path', old_text: 'old_string', new_text: 'new_string', replace_all: 'replace_all' },
+    required: ['path', 'old_text', 'new_text'],
+  },
+});
+
+/** Aliases usable in this request: the invented name is not offered, but the real tool is. */
+function activeAliases(tools) {
+  return new Map(Object.entries(ALIASES).filter(([name, { target, params, required }]) =>
+    !tools.has(name) && required.every((key) => tools.get(target)?.includes(params[key]))));
+}
+
+/** Returns the call as the request's tools expect it, or null when it cannot be run. */
+function resolveCall(call, tools, aliases) {
+  const args = call.arguments;
+  if (typeof args !== 'object' || !args) return null;
+  const alias = aliases.get(call.name);
+  if (!alias) return tools.has(call.name) ? { name: call.name, arguments: args } : null;
+  // An unexpected shape is left as text: guessing at an edit could damage a file.
+  if (!alias.required.every((key) => typeof args[key] === 'string')) return null;
+  if (!Object.keys(args).every((key) => Object.hasOwn(alias.params, key))) return null;
+  const mapped = Object.fromEntries(Object.entries(args).map(([key, value]) => [alias.params[key], value]));
+  if (tools.get(alias.target).includes('mode')) mapped.mode = 'replace';
+  return { name: alias.target, arguments: mapped };
+}
 
 /** Tolerant JSON reader for one object starting at `start`. Throws when it cannot be read. */
 function readCall(text, start, tools) {
@@ -87,16 +116,29 @@ function readCall(text, start, tools) {
   return { call: object('call'), end: i };
 }
 
+// Google's page wraps each code block in its own text: a language label above and a warning below.
+const BLOCK_LABEL = /(^|\n)[ \t]*(json|javascript|js|jsx|typescript|ts|python|bash|shell|sh|powershell|html|css|xml|yaml|sql|diff)[ \t]*\n(?:[ \t]*copy(?: code)?[ \t]*\n)?\s*```[ \t]*\n/gi;
+const BLOCK_WARNING = /(\n```)[ \t]*\s*Use code with caution\.?[ \t]*(?=\n|$)/g;
+
+const removeBlockChrome = (text) => text
+  .replace(BLOCK_LABEL, (_match, lead, language) => `${lead}\`\`\`${language.toLowerCase()}\n`)
+  .replace(BLOCK_WARNING, '$1');
+
 export function normalizeToolReply(reply, toolList = []) {
-  if (!toolList.length) return reply;
+  if (!toolList.length) return removeBlockChrome(reply);
   const tools = new Map(toolList.map((tool) => [tool.name, Object.keys(tool.parameters?.properties ?? {})]));
+  const aliases = activeAliases(tools);
+  // The reader needs each alias's parameter names to tell where a badly escaped string ends.
+  const readable = new Map(tools);
+  for (const [name, { params }] of aliases) readable.set(name, Object.keys(params));
   const found = [];
   let from = 0;
   for (const match of reply.matchAll(/\{\s*"name"\s*:/g)) {
     if (match.index < from) continue; // inside a call already read
     try {
-      const { call, end } = readCall(reply, match.index, tools);
-      if (!tools.has(call.name) || typeof call.arguments !== 'object' || !call.arguments) continue;
+      const { call: written, end } = readCall(reply, match.index, readable);
+      const call = resolveCall(written, tools, aliases);
+      if (!call) continue;
       found.push({ start: match.index, end, call });
       from = end;
     } catch {
@@ -107,9 +149,12 @@ export function normalizeToolReply(reply, toolList = []) {
   // Calls may have any text before or after them. Rewrite from the end so earlier positions stay valid.
   let out = reply;
   for (const { start, end, call } of found.reverse()) {
-    const before = out.slice(0, start).replace(/(?:<tool_call>|```(?:json|tool_call)?|(?<=^|\n)json)\s*$/i, '');
+    const before = out.slice(0, start).replace(/(?:(?<=^|\n)[ \t]*json[ \t]*\n(?:[ \t]*copy(?: code)?[ \t]*\n)?\s*)?(?:<tool_call>|```(?:json|tool_call)?)?\s*$/i, '')
+      .replace(/(?<=^|\n)[ \t]*json\s*$/i, '');
     const after = out.slice(end).replace(/^\s*(?:<\/tool_call>|```)?(?:\s*Use code with caution\.?)?/, '');
-    out = `${before}<tool_call>${JSON.stringify({ name: call.name, arguments: call.arguments })}</tool_call>${after}`;
+    // Escaping "<" keeps a "</tool_call>" inside the arguments from ending the block early.
+    const json = JSON.stringify(call).replaceAll('<', '\\u003c');
+    out = `${before}<tool_call>${json}</tool_call>${after}`;
   }
-  return out;
+  return removeBlockChrome(out);
 }

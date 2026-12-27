@@ -1,6 +1,6 @@
 // Shared tool-use emulation for providers without native function calling (ported from the Copilot proxy).
-// The prompt lists the harness's tools and asks for a strict <tool_call> block; the parser below turns
-// those blocks back into structured calls. Used by every adapter.
+// The prompt lists the harness's tools; the parser below turns the model's call blocks back into
+// structured calls. Used by every adapter.
 
 export const OPEN_TAG = '<tool_call>';
 export const CLOSE_TAG = '</tool_call>';
@@ -296,12 +296,18 @@ function fitTools(tools, budget) {
   return { text: names.slice(0, kept).join(', ') + note, level: TOOL_LEVELS.length, omitted: names.length - kept };
 }
 
-// Minimal, always-on tool protocol. This is mechanism, not guidance prose: the parser depends on the
-// call format, and tool_choice / response_format are constraints the harness itself requested. All
-// prose instructions come from the proxy owner's own `instructions`, editable in the web settings.
-function buildToolProtocol({ hasTools, toolsForbidden, toolChoice, responseFormat }) {
+// No call format is written here: how to write a tool call comes only from the user's own settings
+// (instructions, or callInstructions for the command style). The parser still reads what comes back.
+const isJsonAction = (callStyle) => callStyle === 'json_action';
+
+function buildToolProtocol({ hasTools, toolsForbidden, toolChoice, responseFormat, callStyle, callInstructions }) {
   const lines = [];
-  if (hasTools) {
+  if (hasTools && isJsonAction(callStyle)) {
+    const ownFormat = String(callInstructions ?? '').trim();
+    if (ownFormat) lines.push(ownFormat);
+    if (toolChoice === 'required') lines.push('In this reply you must write at least one command block.');
+    else if (isPlainObject(toolChoice)) lines.push(`In this reply you must write a block for "${toolChoice.name}".`);
+  } else if (hasTools) {
     lines.push(
       // Mechanism, not policy: without this the model has no way to know the block below is a real,
       // executed action rather than a hypothetical, and will either narrate using its own built-in
@@ -311,36 +317,41 @@ function buildToolProtocol({ hasTools, toolsForbidden, toolChoice, responseForma
       + 'otherwise reach for is not connected here, so ignore it even if you recall using one. The '
       + 'tools listed below are the only way to act, and a call below is executed for real, not a '
       + 'hypothetical you are describing.',
-      `To call a tool, write one block per call in this exact form: ${OPEN_TAG}{"name": "TOOL_NAME", "arguments": {"param": "value"}}${CLOSE_TAG}`,
-      'After the last block, stop and wait for the result.',
     );
     if (toolChoice === 'required') lines.push('In this reply you MUST call at least one tool.');
     else if (isPlainObject(toolChoice)) lines.push(`In this reply you MUST call the tool "${toolChoice.name}".`);
   } else if (toolsForbidden) {
-    lines.push('Do not call any tools in this reply. Answer in plain text.');
+    lines.push(isJsonAction(callStyle) ? 'Do not write any command blocks in this reply. Answer in plain text.' : 'Do not call any tools in this reply. Answer in plain text.');
   }
   if (responseFormat === 'json') lines.push('Reply with a single valid JSON value and nothing else (no code fence, no commentary).');
   return lines.join('\n');
 }
 
 const FOOTER = 'Respond now as the assistant to the latest message above. If any listed tool can help, call it.';
+const ACTION_FOOTER = 'Respond now as the assistant to the latest message above. If a listed command would help, write its block.';
 
-function renderMessage(message, caps) {
+const actionBlock = (call, max) => `\`\`\`json\n${clip(JSON.stringify({ run: call.name, with: call.arguments ?? {} }), max)}\n\`\`\``;
+
+function renderMessage(message, caps, callStyle) {
   if (message.role === 'user') return `User: ${clip(message.text, caps.user)}`;
   if (message.role === 'tool') {
+    if (isJsonAction(callStyle)) {
+      return `${message.isError ? 'Error' : 'Output'} of ${message.name || 'the command'}: ${clip(message.text || '(empty)', caps.toolResult)}`;
+    }
     const label = message.isError ? 'Tool error' : 'Tool result';
     return `${label} from ${message.name || 'tool'} [id ${message.toolCallId}]: ${clip(message.text || '(empty)', caps.toolResult)}`;
   }
   const parts = [];
   if (message.text) parts.push(`Assistant: ${clip(message.text, caps.assistant)}`);
   for (const call of message.toolCalls ?? []) {
-    parts.push(`Assistant called ${call.name} [id ${call.id}] with ${clip(JSON.stringify(call.arguments ?? {}), caps.callArguments)}`);
+    if (isJsonAction(callStyle)) parts.push(`Assistant: ${actionBlock(call, caps.callArguments)}`);
+    else parts.push(`Assistant called ${call.name} [id ${call.id}] with ${clip(JSON.stringify(call.arguments ?? {}), caps.callArguments)}`);
   }
   return parts.join('\n') || 'Assistant: (no text)';
 }
 
-function renderTranscript(messages, budget, caps) {
-  const lines = messages.map((message) => renderMessage(message, caps));
+function renderTranscript(messages, budget, caps, callStyle) {
+  const lines = messages.map((message) => renderMessage(message, caps, callStyle));
   const total = lines.reduce((sum, line) => sum + line.length + 1, 0);
   if (total <= budget) return { text: lines.join('\n'), omitted: 0 };
 
@@ -373,7 +384,7 @@ function renderTranscript(messages, budget, caps) {
  * instructions: the proxy owner's own instructions, editable in the web settings. The ONLY prose
  *               guidance injected by this proxy; when empty, nothing is injected.
  */
-export function renderPrompt({ system = '', instructions = '', messages, tools = [], toolChoice = 'auto', responseFormat = null, budget = Infinity, maxToolResultChars }) {
+export function renderPrompt({ system = '', instructions = '', messages, tools = [], toolChoice = 'auto', responseFormat = null, budget = Infinity, maxToolResultChars, callStyle, callInstructions }) {
   if (!Array.isArray(messages) || messages.length === 0) throw new Error('messages must not be empty');
   const unlimited = !Number.isFinite(budget);
   const limit = unlimited ? Infinity : Math.max(MIN_BUDGET_CHARS, budget);
@@ -387,16 +398,18 @@ export function renderPrompt({ system = '', instructions = '', messages, tools =
   if (trimmedInstructions) sections.push(trimmedInstructions);
 
   // 2. Tool protocol: the call format + any tool_choice / JSON constraints. Always-on mechanism.
-  const protocol = buildToolProtocol({ hasTools: usableTools.length > 0, toolsForbidden, toolChoice, responseFormat });
+  const protocol = buildToolProtocol({ hasTools: usableTools.length > 0, toolsForbidden, toolChoice, responseFormat, callStyle, callInstructions });
+  const footer = isJsonAction(callStyle) ? ACTION_FOOTER : FOOTER;
 
-  const fixedOverhead = trimmedInstructions.length + protocol.length + FOOTER.length + SECTION_OVERHEAD_CHARS;
+  const fixedOverhead = trimmedInstructions.length + protocol.length + footer.length + SECTION_OVERHEAD_CHARS;
   let remaining = unlimited ? Infinity : Math.max(300, limit - fixedOverhead);
 
   // 3. Tools list.
   let toolStats = { level: -1, omitted: 0 };
   if (usableTools.length > 0) {
     const fitted = fitTools(usableTools, unlimited ? Infinity : Math.floor(remaining * TOOLS_SHARE));
-    sections.push(`TOOLS AVAILABLE THROUGH THE HARNESS:\n${fitted.text}`);
+    const heading = isJsonAction(callStyle) ? 'COMMANDS MY PROGRAM CAN RUN' : 'TOOLS AVAILABLE THROUGH THE HARNESS';
+    sections.push(`${heading}:\n${fitted.text}`);
     if (!unlimited) remaining -= fitted.text.length;
     toolStats = fitted;
   }
@@ -415,16 +428,16 @@ export function renderPrompt({ system = '', instructions = '', messages, tools =
     ? { firstMessage: Infinity, user: Infinity, assistant: Infinity, toolResult: Infinity, callArguments: Infinity }
     : capsFor(limit);
   if (maxToolResultChars > 0) caps.toolResult = Math.min(caps.toolResult, maxToolResultChars);
-  const transcript = renderTranscript(messages, unlimited ? Infinity : Math.max(300, remaining), caps);
+  const transcript = renderTranscript(messages, unlimited ? Infinity : Math.max(300, remaining), caps, callStyle);
   sections.push(`CONVERSATION SO FAR:\n${transcript.text}`);
-  sections.push(FOOTER);
+  sections.push(footer);
 
   let prompt = sections.join('\n\n');
   if (!unlimited && prompt.length > limit) {
     // Last resort when even the minimum does not fit: cut the middle of the transcript.
     const overflow = prompt.length - limit;
     const shortened = clip(transcript.text, Math.max(100, transcript.text.length - overflow));
-    prompt = sections.slice(0, -2).concat(`CONVERSATION SO FAR:\n${shortened}`, FOOTER).join('\n\n');
+    prompt = sections.slice(0, -2).concat(`CONVERSATION SO FAR:\n${shortened}`, footer).join('\n\n');
   }
   // Absolute guarantee: the rendered prompt never exceeds the budget, whatever the harness sends.
   if (!unlimited && prompt.length > limit) prompt = prompt.slice(0, limit);

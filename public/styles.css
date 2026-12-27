@@ -227,7 +227,10 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; }
-  #menu-toggle { display: inline-flex; }
+  #menu-toggle {
+    display: inline-flex; position: sticky; top: 8px; z-index: 5;
+    margin-bottom: 12px; background: var(--bg);
+  }
   #sidebar {
     position: fixed; inset: 0 auto 0 0; width: min(86vw, 300px); z-index: 8;
     transform: translateX(-105%); transition: transform 0.18s ease;
@@ -239,3 +242,5 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   .provider-card footer { flex-direction: column; align-items: stretch; }
   .main { padding: 16px 16px 48px; }
 }
+
+.provider-card footer button { white-space: nowrap; }

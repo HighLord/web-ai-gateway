@@ -216,6 +216,15 @@ export function createAppServer({ root = ROOT, dataDir = path.join(root, 'data')
     if (pathname === '/api/extension-token' && method === 'GET') return sendJson(res, 200, { token: secrets.ensureExtensionToken() });
     const ingest = /^\/api\/providers\/([a-z0-9_-]+)\/session$/.exec(pathname);
     if (ingest && method === 'POST') return sendJson(res, 200, ingestProviderSession(ingest[1], await bodyOf()));
+    const fresh = /^\/api\/providers\/(copilot|metaai|googleai)\/new-chat$/.exec(pathname);
+    if (fresh && method === 'POST') {
+      adapters[fresh[1]]?.newChat?.();
+      return sendJson(res, 200, { ok: true });
+    }
+    if (pathname === '/api/providers/googleai/nid-count' && (method === 'GET' || method === 'DELETE')) {
+      if (method === 'DELETE') adapters.googleai?.clearNidCount?.();
+      return sendJson(res, 200, { count: adapters.googleai?.nidCount?.() ?? null, live: adapters.googleai?.liveNidCount?.() ?? 0 });
+    }
     const test = /^\/api\/providers\/([a-z0-9_-]+)\/test$/.exec(pathname);
     if (test && method === 'POST') {
       const body = await bodyOf();

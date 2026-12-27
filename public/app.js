@@ -14,6 +14,7 @@ let schema = { server: [], providers: {} };
 const lastTests = {};
 let workspace = { memory: {}, skills: {} };
 let pairing = 'idle';
+const CHAT_PROVIDERS = ['copilot', 'googleai', 'metaai'];
 let currentProvider = 'copilot';
 let currentView = 'overview';
 let lastNonSearchView = { name: 'overview', provider: 'copilot' };
@@ -227,6 +228,7 @@ function renderProviders() {
           el('span', {}, ['Enabled']),
           el('input', { type: 'checkbox', role: 'switch', dataset: { enable: name }, ...(enabled ? { checked: true } : {}) }),
         ]),
+        ...(CHAT_PROVIDERS.includes(name) ? [el('button', { type: 'button', dataset: { newChat: name } }, ['New chat'])] : []),
         el('button', { type: 'button', dataset: { test: name } }, ['Test']),
       ]),
     ]);
@@ -311,6 +313,9 @@ function openSearchHit(button) {
 }
 
 function renderProviderPage(name) {
+  $('provider-new-chat').hidden = !CHAT_PROVIDERS.includes(name);
+  // A reload opens this page before the settings arrive; renderAll() draws it once they do.
+  if (!snapshot) return;
   const page = schema.providers?.[name];
   const config = snapshot.config.providers[name] ?? {};
   const status = snapshot.health.providers[name] ?? {};
@@ -330,7 +335,50 @@ function renderProviderPage(name) {
     ...groups.map((group) => renderGroup(group, config)),
     el('button', { type: 'submit' }, [`Save ${page?.title ?? name}`]),
   );
+  if (name === 'googleai') showNidCount().catch((error) => toast(error.message, 'fail'));
 }
+
+const NID_REFRESH_MS = 3000;
+
+/** What to show before a count is saved: the live tally, or why nothing is being counted. */
+function nidUnsavedText(live) {
+  const config = snapshot.config.providers.googleai ?? {};
+  const [key, label] = config.nidDeleteMode === 'chats'
+    ? ['nidResetEveryChats', 'New chats before a delete']
+    : ['nidResetEveryBatches', 'Batches before a delete'];
+  if (config.deleteNidCookie === false) return 'Auto count is off: "Delete NID cookie" is switched off.';
+  if (Number(config[key] ?? 5) !== 0) return `Auto count is off. Set "${label}" to 0 and save to turn it on.`;
+  return `Auto count: counting, ${live} sent so far. It is saved at the first session timeout.`;
+}
+
+function nidCountRow(body) {
+  const existing = body.querySelector('.nid-count');
+  if (existing) return existing;
+  const clear = el('button', { type: 'button' }, ['Clear auto count']);
+  clear.addEventListener('click', () => showNidCount('DELETE')
+    .then(() => toast('Auto count cleared. It will be counted again.', 'ok'))
+    .catch((error) => toast(error.message, 'fail')));
+  const row = el('div', { className: 'nid-count row' }, [el('span'), clear]);
+  body.append(row);
+  return row;
+}
+
+/** The auto NID count and its reset button, inside the cookies group. */
+async function showNidCount(method = 'GET') {
+  const { count, live } = await api('/api/providers/googleai/nid-count', { method });
+  const body = $('provider-form').querySelector('[data-group-id="google-session"] .body');
+  if (!body) return;
+  const row = nidCountRow(body);
+  row.querySelector('span').textContent = count
+    ? `Auto count: session timed out after ${count} messages, so NID is deleted after ${count - 1}.`
+    : nidUnsavedText(live);
+  row.querySelector('button').disabled = !count;
+}
+
+// Polls only while the row is on screen. A failed poll is retried by the next one.
+setInterval(() => {
+  if ($('provider-form').querySelector('.nid-count')?.offsetParent) showNidCount().catch(() => {});
+}, NID_REFRESH_MS);
 
 function renderModelsForm() {
   fillSelect($('default-model'), snapshot.models, snapshot.health.defaultModel);
@@ -478,6 +526,12 @@ async function run(action, success, button) {
   }
 }
 
+function startNewChat(name, button) {
+  run(async () => {
+    await api(`/api/providers/${encodeURIComponent(name)}/new-chat`, { method: 'POST', body: {} });
+  }, `${name}: the next request starts a new chat`, button);
+}
+
 async function testProvider(name, button) {
   setBusy(button, true, 'Testing');
   try {
@@ -561,6 +615,8 @@ $('theme').addEventListener('change', () => applyTheme($('theme').checked ? 'dar
 $('providers').addEventListener('click', (event) => {
   const testId = event.target.closest('[data-test]')?.dataset.test;
   if (testId) testProvider(testId, event.target.closest('button'));
+  const chatId = event.target.closest('[data-new-chat]')?.dataset.newChat;
+  if (chatId) startNewChat(chatId, event.target.closest('button'));
 });
 
 $('providers').addEventListener('change', (event) => {
@@ -591,6 +647,8 @@ $('test-all').addEventListener('click', (event) => run(async () => {
 }, 'Test-all finished', event.currentTarget));
 
 $('provider-test').addEventListener('click', (event) => testProvider(currentProvider, event.currentTarget));
+
+$('provider-new-chat').addEventListener('click', (event) => startNewChat(currentProvider, event.currentTarget));
 
 $('provider-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -728,6 +786,10 @@ async function refreshPresets() {
 }
 
 $('menu-toggle').addEventListener('click', () => document.body.classList.toggle('nav-open'));
+// The dimmed area beside the open menu belongs to <body>: tapping it closes the menu.
+document.addEventListener('click', (event) => {
+  if (event.target === document.body) document.body.classList.remove('nav-open');
+});
 
 $('memory-scope').addEventListener('change', () => { $('memory-single').value = workspace.memory?.[$('memory-scope').value] ?? ''; });
 $('skill-scope').addEventListener('change', renderWorkspace);
@@ -775,7 +837,6 @@ const opened = viewFromHash();
 showView(opened.name, opened.provider);
 loadAll()
   .then(() => pairExtension())
-  .then(() => { if (opened.name !== 'overview') showView(opened.name, opened.provider); })
   .catch((error) => toast(`Failed to load: ${error.message}`, 'fail'));
 setInterval(() => { refreshLive().catch(() => {}); }, 4000);
 window.addEventListener('hashchange', () => {

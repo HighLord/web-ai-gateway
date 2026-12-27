@@ -6,6 +6,10 @@
 export const THINK_OPEN = '<thinking>';
 export const THINK_CLOSE = '</thinking>';
 
+// Other spellings the model uses for the same thing.
+const THINK_TAGS = ['thinking', 'think', 'thought', 'reasoning'];
+const TAG_NAMES = THINK_TAGS.join('|');
+
 export const THINKING_INSTRUCTION =
   'Reasoning mode: begin your reply with your private reasoning inside <thinking> and </thinking> tags, then write your final reply after the closing tag. ' +
   'Always include both tags, and never mention these tags in your final reply. If you call functions, put every <tool_call> block after the closing </thinking> tag.';
@@ -19,18 +23,41 @@ export function safeLength(text, tag) {
 }
 
 /**
- * Splits a (possibly partial) reply into reasoning and answer. While streaming, a half-written
- * tag is held back; with `final` set, whatever has arrived is taken as it is.
+ * Splits a (possibly partial) reply into leading reasoning and answer. While streaming, a
+ * half-written tag is held back; with `final` set, whatever has arrived is taken as it is.
  */
 export function splitReply(raw, { thinking, final = false } = {}) {
   if (!thinking) return { thinking: '', answer: raw };
   const trimmed = raw.trimStart();
-  if (!final && trimmed.length < THINK_OPEN.length && THINK_OPEN.startsWith(trimmed)) return { thinking: '', answer: '' };
-  if (!trimmed.startsWith(THINK_OPEN)) return { thinking: '', answer: raw };
-  const body = trimmed.slice(THINK_OPEN.length).replace(/^\s+/, '');
-  const end = body.indexOf(THINK_CLOSE);
-  if (end === -1) return { thinking: final ? body : body.slice(0, safeLength(body, THINK_CLOSE)), answer: '' };
-  return { thinking: body.slice(0, end), answer: body.slice(end + THINK_CLOSE.length).replace(/^\s+/, '') };
+  const lower = trimmed.toLowerCase();
+  if (!final && THINK_TAGS.some((tag) => `<${tag}>`.startsWith(lower))) return { thinking: '', answer: '' };
+  const tag = THINK_TAGS.find((name) => lower.startsWith(`<${name}>`));
+  if (!tag) return { thinking: '', answer: raw };
+  const close = `</${tag}>`;
+  const body = trimmed.slice(tag.length + 2).replace(/^\s+/, '');
+  const end = body.toLowerCase().indexOf(close);
+  if (end === -1) return { thinking: final ? body : body.slice(0, safeLength(body, close)), answer: '' };
+  return { thinking: body.slice(0, end), answer: body.slice(end + close.length).replace(/^\s+/, '') };
+}
+
+/**
+ * For a finished reply: also removes reasoning blocks that follow other text, and reasoning that
+ * ends in a closing tag with no opening one. Fenced code is never touched.
+ */
+export function stripThinking(text) {
+  const thoughts = [];
+  const take = (_match, ...groups) => { thoughts.push(groups[1].trim()); return ''; };
+  let answer = text.split(/(```[\s\S]*?```)/).map((segment, index) => (index % 2 === 1
+    ? segment
+    : segment.replace(new RegExp(`^[ \\t]*<(${TAG_NAMES})>([\\s\\S]*?)</\\1>[ \\t]*\\r?\\n?`, 'gim'), take))).join('');
+  if (!new RegExp(`<(?:${TAG_NAMES})>`, 'i').test(answer)) {
+    const orphan = answer.match(/^([\s\S]*?)^[ \t]*<\/(?:thinking|think)>[ \t]*\r?\n?/im);
+    if (orphan && !orphan[1].includes('```')) {
+      thoughts.push(orphan[1].trim());
+      answer = answer.slice(orphan[0].length);
+    }
+  }
+  return { thinking: thoughts.filter(Boolean).join('\n\n'), answer: answer.trim() };
 }
 
 /** Calls onPart({thinking, text}) with only what is new since the last call. */

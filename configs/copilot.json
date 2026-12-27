@@ -51,5 +51,7 @@
       "enabled": true,
       "handoffMs": 5000
     }
-  }
+  },
+  "keepChatOpen": true,
+  "keepChatUnsentRetries": 5
 }

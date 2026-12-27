@@ -74,9 +74,17 @@ test('renderPrompt includes tools, protocol, system text and the conversation', 
     messages: [user('hi'), { role: 'assistant', text: '', toolCalls: [{ id: 'c1', name: 'lookup', arguments: { q: 1 } }] }, { role: 'tool', toolCallId: 'c1', name: 'lookup', text: 'found it' }],
     tools: [{ name: 'lookup', description: 'Find things.', parameters: { type: 'object', properties: { q: { type: 'number' } } } }],
   });
-  for (const expected of ['OWNER RULES', 'lookup(q?: number)', OPEN_TAG, 'You are terse.', 'User: hi', 'Assistant called lookup [id c1]', 'Tool result from lookup [id c1]: found it']) {
+  for (const expected of ['OWNER RULES', 'lookup(q?: number)', 'You are terse.', 'User: hi', 'Assistant called lookup [id c1]', 'Tool result from lookup [id c1]: found it']) {
     assert.ok(prompt.includes(expected), `missing: ${expected}`);
   }
+});
+
+test('no call format is injected for any call style; only the user\'s own command text is sent', () => {
+  const request = { messages: [user('hi')], tools: [{ name: 'lookup' }] };
+  for (const callStyle of [undefined, 'tags', 'fenced_json', 'json_action']) {
+    assert.doesNotMatch(renderPrompt({ ...request, callStyle }).prompt, /json|<tool_call>|code block|To call a tool/i);
+  }
+  assert.match(renderPrompt({ ...request, callStyle: 'json_action', callInstructions: 'MY FORMAT' }).prompt, /MY FORMAT/);
 });
 
 test('without tools no tool protocol is injected; tool_choice none forbids calls', () => {

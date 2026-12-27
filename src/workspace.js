@@ -63,8 +63,8 @@ export function renderSkills(files) {
   return files.map((file) => `## ${file.name.replace(/\.md$/i, '')}\n${file.content.trim()}`).filter((block) => block.length > 3).join('\n\n');
 }
 
-export function composeInstructions({ globalInstructions = '', providerInstructions = '', memoryText = '', skillsText = '' } = {}) {
-  return [globalInstructions, providerInstructions, memoryText && `Memory:\n${memoryText}`, skillsText && `Skills:\n${skillsText}`]
+export function composeInstructions({ globalInstructions = '', providerInstructions = '', skillsText = '' } = {}) {
+  return [globalInstructions, providerInstructions, skillsText && `Skills:\n${skillsText}`]
     .map((part) => String(part ?? '').trim())
     .filter(Boolean)
     .join('\n\n');

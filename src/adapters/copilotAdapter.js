@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { BaseAdapter } from './baseAdapter.js';
+import { ChatKeeper } from '../pipeline/keepChat.js';
 import { ProviderError } from '../errors.js';
 import { streamChat, CopilotError } from './copilot/client.js';
 import { buildSessionFromInput, missingSessionFields, secondsUntilExpiry, isExpired, CAPTURE_ACTION } from './copilot/session.js';
@@ -53,8 +55,9 @@ function toProviderError(error) {
 export class CopilotAdapter extends BaseAdapter {
   /** `WebSocketImpl` is injectable so tests can use a different socket class. */
   constructor({ WebSocketImpl } = {}) {
-    super('copilot', { nativeStreaming: true, reasoning: 'status', maxConcurrency: COPILOT_MAX_CONCURRENCY });
+    super('copilot', { nativeStreaming: true, reasoning: 'status', maxConcurrency: COPILOT_MAX_CONCURRENCY, ownsChunking: true });
     this.WebSocketImpl = WebSocketImpl;
+    this.chats = new ChatKeeper();
   }
 
   status(config, secrets = {}, now) {
@@ -86,21 +89,53 @@ export class CopilotAdapter extends BaseAdapter {
     }
 
     try {
-      const text = await streamChat({
-        session: secrets,
+      const mode = buildMode(config, request.providerModel?.mode);
+      // Copilot continues a chat when the next turn carries the same conversation id.
+      const open = () => {
+        const conversationId = randomUUID();
+        return {
+          alive: true,
+          close() {},
+          send: (prompt, turn = {}) => streamChat({
+            session: secrets,
+            prompt,
+            conversationId,
+            mode,
+            baseUrl: config.chathubBaseUrl,
+            timeZone: config.timeZone,
+            timeZoneOffset: config.timeZoneOffset,
+            onDelta: (delta) => turn.onText?.(delta),
+            onStatus: (status) => turn.onReasoning?.(`${status.text}\n`),
+            signal: turn.signal,
+            WebSocketImpl: this.WebSocketImpl,
+          }),
+        };
+      };
+      const text = await this.chats.run({
         prompt: request.prompt,
-        mode: buildMode(config, request.providerModel?.mode),
-        baseUrl: config.chathubBaseUrl,
-        timeZone: config.timeZone,
-        timeZoneOffset: config.timeZoneOffset,
-        onDelta: (delta) => hooks.onText?.(delta),
-        onStatus: (status) => hooks.onReasoning?.(`${status.text}\n`),
+        identity: JSON.stringify([secrets.oid, request.model]),
+        // Copilot takes long messages, so follow-ups always carry just the unsent text.
+        config: { ...config, keepChatSend: 'unsent' },
+        chunking: request.chunking,
+        memory: request.memory,
+        systemPrompt: request.systemPrompt,
+        open,
+        hooks,
         signal,
-        WebSocketImpl: this.WebSocketImpl,
+        takeNotes: request.externalNotes,
+        onProgress: request.onProgress,
       });
       return { text };
     } catch (error) {
       throw toProviderError(error);
     }
+  }
+
+  newChat() {
+    this.chats.newChat();
+  }
+
+  async dispose() {
+    this.chats.dispose();
   }
 }

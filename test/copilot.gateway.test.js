@@ -73,8 +73,26 @@ test('tool calls split across Chathub updates are assembled; the tool protocol i
   assert.equal(response.json.choices[0].finish_reason, 'tool_calls');
   assert.equal(response.json.choices[0].message.content, 'Let me check. ');
   assert.deepEqual(JSON.parse(response.json.choices[0].message.tool_calls[0].function.arguments), { q: 'x' });
-  assert.match(mock.lastArguments.message.text, /<tool_call>/);
+  assert.doesNotMatch(mock.lastArguments.message.text, /<tool_call>/);
   assert.match(mock.lastArguments.message.text, /lookup\(q\?: string\)/);
+});
+
+test('a bare, badly escaped call is returned as a tool call, not as text', async () => {
+  const reply = '{"name": "terminal", "arguments": {"command": "python3 -c "\\nprint(\'<html lang="en">\')\\n""}}';
+  mock.setScenario(async (c) => {
+    for (let i = 0; i < reply.length; i += 9) c.send(update({ writeAtCursor: reply.slice(i, i + 9) }));
+    c.send(completion());
+  });
+  const tools = [{ type: 'function', function: { name: 'terminal', parameters: { type: 'object', properties: { command: { type: 'string' } } } } }];
+  for (const stream of [false, true]) {
+    const response = await post('/v1/chat/completions', chatBody({ tools, stream }));
+    assert.match(response.text, /"finish_reason":"tool_calls"/);
+    assert.doesNotMatch(response.text, /"content":"[^"]*python3/);
+    if (!stream) {
+      const { command } = JSON.parse(response.json.choices[0].message.tool_calls[0].function.arguments);
+      assert.equal(command, 'python3 -c "\nprint(\'<html lang="en">\')\n"');
+    }
+  }
 });
 
 test('Copilot progress messages are shown as reasoning only when the caller asks for it', async () => {

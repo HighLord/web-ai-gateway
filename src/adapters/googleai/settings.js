@@ -28,9 +28,12 @@ export const GOOGLE_GROUPS = [
     ["UI_WAIT_TIMEOUT_MS", "uiWaitTimeoutMs", "number", 30000, "Prompt box timeout (ms)"],
   ] },
   { id: 'google-session', title: "Tabs, cookies and sessions", rows: [
-    ["DELETE_NID_COOKIE", "deleteNidCookie", "toggle", true, "Delete NID cookie", "Once per new chat."],
+    ["DELETE_NID_COOKIE", "deleteNidCookie", "toggle", true, "Delete NID cookie", "Master switch for the NID settings below."],
+    ["NID_DELETE_MODE", "nidDeleteMode", "select", "batch", "Delete NID per", "batch: every N batches, even in the middle of a chat. chats: every N new chats, before the chat opens."],
+    ["NID_RESET_EVERY_BATCHES", "nidResetEveryBatches", "number", 5, "Batches before a delete", "Only with batch. 0 = auto: count every message until Google says the session timed out, then delete just before that."],
+    ["NID_RESET_EVERY_CHATS", "nidResetEveryChats", "number", 5, "New chats before a delete", "Only with chats. 0 = auto (counts messages, so it can delete during a chat)."],
+    ["NID_DELETED_TEXT", "nidDeletedText", "textarea", "", "Text the AI sends after NID is deleted", "Only with batch. Paste it exactly. When it appears, NID is deleted, a new tab opens and every batch is sent again. Empty = off."],
     ["NEW_THREAD_IN_SAME_TAB", "newThreadInSameTab", "toggle", true, "New thread in same tab"],
-    ["NID_RESET_EVERY_CHATS", "nidResetEveryChats", "number", 5, "NID reset every N chats", "With New thread in same tab."],
     ["NEW_THREAD_BUTTON_TIMEOUT_MS", "newThreadButtonTimeoutMs", "number", 8000, "New thread button timeout (ms)"],
     ["KEEP_BROWSER_ON_LIMIT", "keepBrowserOnLimit", "toggle", true, "Keep browser on usage limit"],
     ["LIMIT_BROWSER_RESETS", "limitBrowserResets", "number", 1, "Browser restarts on usage limit", "When Keep browser is off."],
@@ -79,6 +82,7 @@ export const GOOGLE_GROUPS = [
 
 const SELECT_OPTIONS = {
   keepChatSend: ['unsent', 'last_batches'],
+  nidDeleteMode: ['batch', 'chats'],
   tooLongAction: ['resend', 'skip', 'stop'],
   browserChannel: ['chrome', 'chrome-beta', 'msedge', 'chromium'],
   instructionsMode: ['always', 'if_missing'],

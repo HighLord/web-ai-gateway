@@ -10,17 +10,15 @@ import {
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'webappsai-ws-'));
 
-test('composeInstructions stacks master prompt, per-model prompt, memory and skills', () => {
+test('composeInstructions stacks master prompt, per-model prompt, skills, without memory', () => {
   const text = composeInstructions({
     globalInstructions: 'Be brief.',
     providerInstructions: 'Use tables.',
-    memoryText: 'User likes Lagos time.',
     skillsText: '## search\nLook things up.',
   });
   assert.match(text, /Be brief/);
   assert.match(text, /Use tables/);
-  assert.match(text, /Memory:/);
-  assert.match(text, /Lagos/);
+  assert.doesNotMatch(text, /Memory:/); // added to each message at send time instead
   assert.match(text, /Skills:/);
 });
 

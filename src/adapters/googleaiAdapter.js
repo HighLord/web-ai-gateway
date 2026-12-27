@@ -4,14 +4,18 @@ import { ProviderError } from '../errors.js';
 import {
   ask as browserAsk,
   disposeBrowser,
+  newChat as newBrowserChat,
+  liveNidCount,
   isPlaywrightInstalled,
   INSTALL_ACTION,
+  NID_STATE_FILE,
   CAPTCHA_ACTION,
   SESSION_ACTION,
   LIMIT_ACTION,
   GoogleAiError,
   CompletionTimeoutError,
 } from './googleai/client.js';
+import { readNidLimit, clearNidLimit } from './googleai/engine/nidCount.js';
 import { UsageLimitError, SessionExpiredError } from './googleai/usageLimit.js';
 
 function isAbort(error) {
@@ -68,8 +72,9 @@ function toProviderError(error, prompt) {
  * extension-driven transport later.
  */
 export class GoogleAdapter extends BaseAdapter {
-  constructor({ ask, playwrightInstalled } = {}) {
-    super('googleai', { nativeStreaming: false, reasoning: 'none', maxConcurrency: 1, managesPipeline: true });
+  constructor({ ask, playwrightInstalled, nidStateFile = NID_STATE_FILE } = {}) {
+    super('googleai', { nativeStreaming: false, reasoning: 'none', maxConcurrency: 1, managesPipeline: true, callStyle: 'fenced_json' });
+    this.nidStateFile = nidStateFile;
     this._ask = ask;
     this._playwrightInstalled = playwrightInstalled ?? (process.env.NODE_TEST_CONTEXT ? false : isPlaywrightInstalled());
     this.lastError = null;
@@ -112,6 +117,7 @@ export class GoogleAdapter extends BaseAdapter {
         messages: canonical.messages?.map((message) => ({ role: message.role, content: message.text })) ?? null,
         tools: canonical.tools ?? [],
         systemPrompt: request.systemPrompt ?? '',
+        memory: request.memory ?? '',
         externalNotes: request.externalNotes,
         onProgress: request.onProgress,
         onInterim: canonical.stream && hooks.onText ? (text) => { streamedInterim = true; hooks.onText(text); } : null,
@@ -130,6 +136,23 @@ export class GoogleAdapter extends BaseAdapter {
       }
       throw mapped;
     }
+  }
+
+  newChat() {
+    if (!this._ask) newBrowserChat();
+  }
+
+  /** The saved auto NID count, or null when it has not been learned yet. */
+  nidCount() {
+    return readNidLimit(this.nidStateFile);
+  }
+
+  liveNidCount() {
+    return liveNidCount();
+  }
+
+  clearNidCount() {
+    clearNidLimit(this.nidStateFile);
   }
 
   async dispose() {

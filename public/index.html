@@ -61,10 +61,10 @@
 
     <div class="main">
       <div id="toasts" class="toasts" aria-live="polite"></div>
+      <button type="button" id="menu-toggle" class="ghost" aria-label="Open menu">Menu</button>
       <main id="main">
         <section id="view-overview" class="view" aria-label="Overview">
           <header class="page-head">
-            <button type="button" id="menu-toggle" class="ghost" aria-label="Open menu">Menu</button>
             <h1><img class="page-mark" src="/logo.png" alt="">Overview</h1>
             <button type="button" id="test-all">Test all providers</button>
           </header>
@@ -132,6 +132,7 @@
         <section id="view-provider" class="view" hidden aria-label="Provider settings">
           <header class="page-head">
             <h1 id="provider-heading"><img class="page-mark" src="/logo.png" alt=""><span id="provider-title">Provider</span></h1>
+            <button type="button" id="provider-new-chat" hidden>New chat</button>
             <button type="button" id="provider-test">Test</button>
           </header>
           <p id="provider-status" class="test-result" hidden></p>

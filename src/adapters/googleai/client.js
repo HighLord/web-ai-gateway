@@ -9,6 +9,7 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 
 export const DEFAULT_AIMODE_URL = 'https://www.google.com/aimode';
 export const DEFAULT_PROFILE_DIR = path.join(PROJECT_ROOT, 'data', 'browser', 'google');
+export const NID_STATE_FILE = path.join(PROJECT_ROOT, 'data', 'googleai-nid.json');
 export const INSTALL_ACTION = 'npm install playwright && npx playwright install chrome';
 export const CAPTCHA_ACTION = 'Run with headless: false, solve the CAPTCHA in the Chrome window, then retry.';
 export const SESSION_ACTION = 'Sign in to Google in the persistent profile at data/browser/google/ (headless: false).';
@@ -17,7 +18,7 @@ export const LIMIT_ACTION = 'Wait until the announced reset time, then retry.';
 /**
  * Browser transport for Google AI Mode, backed by ./engine (ported from the original wrapper).
  *
- *   ask({ prompt, config, signal, messages, tools, systemPrompt, externalNotes, onProgress, onInterim }) -> { text }
+ *   ask({ prompt, config, signal, messages, tools, systemPrompt, memory, externalNotes, onProgress, onInterim }) -> { text }
  *
  * The engine does its own batching and queueing so that all batches of a request share one chat.
  */
@@ -106,7 +107,7 @@ async function ensureClient(config, env) {
     if (!client) {
       const { chromium } = await importPlaywright();
       setChromium(chromium);
-      client = new AiModeClient(options);
+      client = new AiModeClient({ ...options, nidStateFile: NID_STATE_FILE });
       clientKey = key;
     }
     if (!client.context) await client.init();
@@ -125,15 +126,25 @@ const ENGINE_CODES = {
   MessageTooLongError: ['context_length_exceeded'],
   CompletionTimeoutError: ['timeout'],
   GenerationFailedError: ['empty_answer'],
+  NidExpiredError: ['session_expired', SESSION_ACTION],
   QueueFullError: ['queue_full'],
 };
 
-export async function ask({ prompt, config = {}, signal, messages = null, tools = [], systemPrompt = '', externalNotes = null, onProgress = null, onInterim = null } = {}) {
+/** Messages sent on the current NID; 0 before the browser has started. */
+export function liveNidCount() {
+  return client?.messagesSinceNidReset ?? 0;
+}
+
+export function newChat() {
+  client?.requestNewChat();
+}
+
+export async function ask({ prompt, config = {}, signal, messages = null, tools = [], systemPrompt = '', memory = '', externalNotes = null, onProgress = null, onInterim = null } = {}) {
   const env = engineEnv(config);
   configureEngine(env);
   try {
     const engine = await ensureClient(config, env);
-    const reply = await engine.ask(prompt, { signal, conversationMessages: messages, tools, systemPrompt, externalNotes, onProgress, onInterim });
+    const reply = await engine.ask(prompt, { signal, conversationMessages: messages, tools, systemPrompt, memory, externalNotes, onProgress, onInterim });
     const text = reply?.botText?.trim() ?? '';
     if (!text) throw new GoogleAiError('empty_answer', 'Google AI Mode returned an empty answer.');
     return { text };
