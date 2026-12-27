@@ -9,25 +9,25 @@
   ],
   "gatewayUrl": "wss://gateway.meta.ai/ws/clippy",
   "turnTimeoutMs": 120000,
-  "toolDescLimit": 3000,
-  "paramDescLimit": 120,
+  "toolDescLimit": 30000,
+  "paramDescLimit": 12000,
   "prefix": "",
   "prefixToolsOnly": false,
   "limits": {
-    "maxConcurrent": 3,
+    "maxConcurrent": 2,
     "minIntervalMs": 0,
-    "maxQueueLength": 10
+    "maxQueueLength": 5
   },
   "exposeReasoning": true,
   "memoryMode": "inherit",
   "skillsMode": "inherit",
-  "instructions": "When the user asks you to carry out an action, write out a command in plain text not pasted clipboard.\nwrite the command in json format the way user pasted system has listed but strip out the <tool_call> tag.\ni will see the command and determine what code you want me to run on my system then run it and paste the results back to you for your action. \nEvery other thing is for your information and context.\n",
+  "instructions": "When the user asks you to carry out an action, write out a command in plain text not pasted clipboard.\nwrite the command in json format the way user pasted system has listed but strip out the <tool_call> tag.\ni will see the command and determine what code you want me to run on my system then run it and paste the results back to you for your action. dont forget to include name and arguments\nEvery other thing is for your information and context.\n",
   "overrides": {
     "chunking": {
       "enabled": true,
-      "wordsPerPart": 1200,
-      "maxChars": 10000,
-      "delayMs": 500,
+      "wordsPerPart": 2000,
+      "maxChars": 15000,
+      "delayMs": 0,
       "retries": 3,
       "ackPattern": "^\\s*OK\\b",
       "waitNote": "This is part {part} of {total} of one long message. Do not answer it yet. Reply with only \"OK\" and wait for the next part.",
@@ -40,7 +40,7 @@
   },
   "callStyle": "json_action",
   "callInstructions": "",
-  "keepChatOpen": false,
+  "keepChatOpen": true,
   "keepChatSend": "unsent",
   "keepChatUnsentRetries": 5,
   "keepChatLastBatches": 2

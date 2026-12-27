@@ -20,7 +20,7 @@ import {
 	UNSENT_HEADER_COUNT
 } from './promptChunker.js';
 const renderToolsBlock = () => 'The tool-call rules given earlier in this chat still apply.';
-import { BatchJob, extractInterimText, renderNotes, stripHermesWrapper } from './batchSteering.js';
+import { BatchJob, fillerForReply, renderNotes, stripHermesWrapper } from './batchSteering.js';
 import { UsageLimitError, SessionExpiredError, isLimitText, isSessionExpiredText, configureLimits } from '../usageLimit.js';
 
 export { UsageLimitError, SessionExpiredError };
@@ -2881,7 +2881,7 @@ export class AiModeClient {
 						return pauseForSteering(index + 1);
 					}
 
-					const interim = job ? extractInterimText(ack) : '';
+					const interim = job ? fillerForReply(ack) : '';
 
 					if (interim) {
 						job.emit(index, `${interim}\n\n_(Still working: ${index + 1}/${total} parts sent.)_\n\n`);

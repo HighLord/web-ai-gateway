@@ -1,6 +1,6 @@
 // Mid-batch interaction. While a long prompt is still being sent in parts, Google
-// sometimes writes extra text after "RECEIVED 5/7". That text is streamed to the
-// client, and a reply to it is added to the running batch instead of cancelling it.
+// sometimes answers early instead of only writing "RECEIVED 5/7". The client gets a
+// filler line instead, and a reply to it is added to the running batch.
 
 // The wrapper Hermes puts around a message typed while a reply is still streaming.
 const HERMES_HEADER = '[Context from the interrupted assistant response]';
@@ -10,23 +10,45 @@ const HERMES_VISIBLE = 'Visible response before the interruption:';
 const ACK_PATTERN =
   /^[\s*_`"'>]*RECEIVED\b[ \t:*_`"'-]*(?:(?:part|chunk|segment)\s*)?(?:\d+\s*(?:\/|of)\s*\d+)?[*_`"'.!)\]]*/i;
 
-/** Returns whatever Google wrote after its RECEIVED acknowledgement, or ''. */
-export function extractInterimText(ack) {
-  const value = String(ack ?? '');
-  const match = ACK_PATTERN.exec(value);
+/** Shown in place of whatever Google writes early, so none of it reaches the client. */
+export const FILLER_LINES = Object.freeze([
+  'Still thinking about this...',
+  'Still working on it...',
+  'I am reflecting on this...',
+  'Let me think this through a little more...',
+  'Putting the pieces together...',
+  'Going over the details...',
+  'Still reading through everything...',
+  'Give me a moment, I am working through it...',
+  'Weighing the options...',
+  'Connecting the dots...',
+  'Checking a few things before I answer...',
+  'Still processing this...',
+  'Mulling this over...',
+  'Taking a closer look...',
+  'Organising my thoughts...',
+  'Almost there, still working...',
+  'Considering this carefully...',
+  'Working through the next piece...',
+]);
 
-  if (!match) {
+let lastFiller = -1;
+
+/** A random filler line when the reply is more than a bare acknowledgement, otherwise ''. */
+export function fillerForReply(reply) {
+  const value = String(reply ?? '');
+  const match = ACK_PATTERN.exec(value);
+  const extra = match ? value.slice(match[0].length) : value;
+
+  if (!/[\p{L}\p{N}]/u.test(extra)) {
     return '';
   }
 
-  // Tool-call markup is never shown as text; only the final reply may call tools.
-  const rest = value
-    .slice(match[0].length)
-    .split(/<(?:tool_call|function_call)/i)[0]
-    .replace(/```\w*\s*$/, '')
-    .trim();
-
-  return /[\p{L}\p{N}]/u.test(rest) ? rest : '';
+  // Skips the previous line so the same one never shows twice in a row.
+  let index = Math.floor(Math.random() * (FILLER_LINES.length - (lastFiller < 0 ? 0 : 1)));
+  if (lastFiller >= 0 && index >= lastFiller) index += 1;
+  lastFiller = index;
+  return FILLER_LINES[index];
 }
 
 export function stripHermesWrapper(text, visible) {

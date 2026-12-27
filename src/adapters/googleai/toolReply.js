@@ -22,10 +22,23 @@ function activeAliases(tools) {
     !tools.has(name) && required.every((key) => tools.get(target)?.includes(params[key]))));
 }
 
+/**
+ * Names Hermes lists as deferred: real tools that are absent from the request and only run through
+ * `tool_call`. Models often call them directly, so they are read from the catalog in the descriptions.
+ */
+function deferredTools(toolList, tools) {
+  if (!tools.get('tool_call')?.includes('calls')) return new Set();
+  const catalog = toolList.map((tool) => String(tool.description ?? '').split('Deferred tool catalog')[1] ?? '').join('\n');
+  return new Set([...catalog.matchAll(/^[ \t]*-[ \t]+([A-Za-z_][\w-]*):/gm)]
+    .map((match) => match[1])
+    .filter((name) => !tools.has(name)));
+}
+
 /** Returns the call as the request's tools expect it, or null when it cannot be run. */
-function resolveCall(call, tools, aliases) {
+function resolveCall(call, tools, aliases, deferred) {
   const args = call.arguments;
   if (typeof args !== 'object' || !args) return null;
+  if (deferred.has(call.name)) return { name: 'tool_call', arguments: { calls: [{ name: call.name, arguments: args }] } };
   const alias = aliases.get(call.name);
   if (!alias) return tools.has(call.name) ? { name: call.name, arguments: args } : null;
   // An unexpected shape is left as text: guessing at an edit could damage a file.
@@ -130,6 +143,8 @@ export function normalizeToolReply(reply, toolList = []) {
   const aliases = activeAliases(tools);
   // The reader needs each alias's parameter names to tell where a badly escaped string ends.
   const readable = new Map(tools);
+  const deferred = deferredTools(toolList, tools);
+  for (const name of deferred) readable.set(name, []);
   for (const [name, { params }] of aliases) readable.set(name, Object.keys(params));
   const found = [];
   let from = 0;
@@ -137,7 +152,7 @@ export function normalizeToolReply(reply, toolList = []) {
     if (match.index < from) continue; // inside a call already read
     try {
       const { call: written, end } = readCall(reply, match.index, readable);
-      const call = resolveCall(written, tools, aliases);
+      const call = resolveCall(written, tools, aliases, deferred);
       if (!call) continue;
       found.push({ start: match.index, end, call });
       from = end;
