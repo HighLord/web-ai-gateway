@@ -8,13 +8,13 @@
     }
   ],
   "gatewayUrl": "wss://gateway.meta.ai/ws/clippy",
-  "turnTimeoutMs": 120000,
+  "turnTimeoutMs": 50000,
   "toolDescLimit": 30000,
   "paramDescLimit": 12000,
   "prefix": "",
   "prefixToolsOnly": false,
   "limits": {
-    "maxConcurrent": 2,
+    "maxConcurrent": 1,
     "minIntervalMs": 0,
     "maxQueueLength": 5
   },
@@ -26,9 +26,9 @@
     "chunking": {
       "enabled": true,
       "wordsPerPart": 2000,
-      "maxChars": 15000,
+      "maxChars": 15001,
       "delayMs": 0,
-      "retries": 3,
+      "retries": 5,
       "ackPattern": "^\\s*OK\\b",
       "waitNote": "This is part {part} of {total} of one long message. Do not answer it yet. Reply with only \"OK\" and wait for the next part.",
       "finalNote": "This is part {part} of {total}, the last one. Now read all {total} parts together, in order, as one message, and reply in full."

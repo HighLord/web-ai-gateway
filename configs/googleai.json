@@ -8,7 +8,7 @@
     }
   ],
   "aimodeUrl": "https://www.google.com/aimode",
-  "headless": false,
+  "headless": true,
   "browserChannel": "chrome",
   "locale": "en-US",
   "timezone": "Africa/Lagos",

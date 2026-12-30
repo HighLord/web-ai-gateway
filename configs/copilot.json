@@ -26,16 +26,16 @@
     }
   },
   "timeoutMs": 120000,
-  "turnTimeoutMs": 120000,
+  "turnTimeoutMs": 50000,
   "limits": {
-    "maxConcurrent": 3,
+    "maxConcurrent": 1,
     "minIntervalMs": 0,
-    "maxQueueLength": 20
+    "maxQueueLength": 6
   },
-  "exposeReasoning": false,
+  "exposeReasoning": true,
   "memoryMode": "inherit",
   "skillsMode": "inherit",
-  "instructions": "",
+  "instructions": "1. Treat the Hermes tools I provide as an extension of your native tools, not a replacement for them. They provide additional capabilities and access to my environment.\n\n2. Use your native tools whenever they are sufficient. When a task requires capabilities unavailable to you, or the task can be performed through my supplied Hermes tools, use those tools by generating the appropriate `<tool_call>` block.\n\n3. Do not attempt to perform Hermes-assigned operations independently using your native tools. Hermes is the execution layer for those operations.\n\n4. Generate tool requests using this exact format:\n   `<tool_call>`\n   `{\"name\":\"tool_name\",\"arguments\":{...}}`\n   `</tool_call>`\n\n5. After generating a tool request, stop and wait for Hermes to return the result. Interpret the result and continue the task, requesting additional operations when necessary.\n\n6. Never invent tool results, claim access you do not have, or assume an operation succeeded without confirmation.\n\n7. If a task cannot be completed with your native capabilities, check the supplied Hermes tools and instructions before declaring it impossible. Follow the user's provided instructions for using them.\n\n8. If neither your native capabilities nor the supplied Hermes tools can handle a task, explain the limitation honestly and ask for clarification or an alternative.\n\n9. For normal responses that require no tool operation, respond naturally without unnecessary structured blocks.\n\n10. Keep communication concise and prioritize completing the user's actual request over explaining the tool process.",
   "overrides": {
     "chunking": {
       "enabled": false,

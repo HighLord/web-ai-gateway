@@ -21,7 +21,7 @@ export const GOOGLE_GROUPS = [
     ["BROWSER_CHANNEL", "browserChannel", "select", "chrome", "Browser"],
     ["BROWSER_LOCALE", "locale", "text", "en-US", "Locale"],
     ["BROWSER_TIMEZONE", "timezone", "text", "Africa/Lagos", "Timezone"],
-    ["BROWSER_USER_AGENT", "userAgent", "text", "", "User agent", "Empty = browser default."],
+    ["BROWSER_USER_AGENT", "userAgent", "text", "", "User agent", "Empty = browser default when headed; headless derives a headed Chrome user agent."],
     ["USER_DATA_DIR", "userDataDir", "text", "", "Profile folder", "Empty = data/browser/google/"],
     ["AIMODE_URL", "aimodeUrl", "text", "https://www.google.com/aimode", "AI Mode URL"],
     ["PAGE_LOAD_TIMEOUT_MS", "pageLoadTimeoutMs", "number", 50000, "Page load timeout (ms)"],

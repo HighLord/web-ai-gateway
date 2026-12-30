@@ -41,6 +41,23 @@ const CAPTCHA_PATH_PREFIX = '/sorry/';
 const CAPTCHA_MESSAGE =
 	'Google is asking for a CAPTCHA. Run with HEADLESS=false, solve it in the browser window, then retry.';
 
+// Google refuses AI Mode for the default headless user agent, which carries a
+// HeadlessChrome token: after the cookie consent it shows "AI Mode is not
+// currently available on your device or account" and never renders the prompt
+// box. The same headless browser with the headed user agent gets the prompt
+// box, so headless mode presents the headed form. Chrome's headed UA is
+// reduced to the major version only, which is what this builds.
+export function headedUserAgent(version, platform = process.platform, arch = process.arch) {
+	const major = String(version ?? '').match(/^(\d+)\./)?.[1];
+	if (!major) return undefined;
+	const system = platform === 'win32'
+		? `Windows NT 10.0; ${arch === 'arm64' ? 'ARM64' : 'Win64; x64'}`
+		: platform === 'darwin'
+			? 'Macintosh; Intel Mac OS X 10_15_7'
+			: `X11; Linux ${arch === 'arm64' ? 'aarch64' : 'x86_64'}`;
+	return `Mozilla/5.0 (${system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
 // A very long answer (hundreds of lines of code) can take many minutes to type out, so
 // the wait is not a fixed total. It fails when nothing on the page changes for
 // COMPLETION_IDLE_TIMEOUT_MS (restarted by every new piece of text), or at the absolute
@@ -1015,6 +1032,8 @@ export class AiModeClient {
 		this.timezoneId = options.timezoneId ?? 'Europe/Rome';
 		this.userAgent = options.userAgent;
 		this.channel = options.channel;
+		// Headed user agent derived for headless mode, cached across browser restarts.
+		this.headlessUserAgent = null;
 		// { chatId, lastPrompt }: the chat kept across requests when KEEP_CHAT_OPEN is on.
 		this.kept = null;
 
@@ -1056,6 +1075,40 @@ export class AiModeClient {
 		this.latestSteerId = 0;
 	}
 
+	// The user agent for the next context: the configured one when set, the
+	// browser default when headed, and a derived headed one when headless.
+	// Incognito passes its launched browser; persistent mode has no browser
+	// yet, so the version comes from a short probe launch. Best effort: a
+	// failed derivation logs and returns undefined instead of blocking init.
+	async resolveUserAgent(launchOptions, browser = null) {
+		if (this.userAgent) return this.userAgent;
+		if (!this.headless) return undefined;
+		if (this.headlessUserAgent) return this.headlessUserAgent;
+
+		try {
+			let version;
+			if (browser) {
+				version = browser.version();
+			} else {
+				const probe = await chromium.launch(launchOptions);
+				try {
+					version = probe.version();
+				} finally {
+					await probe.close().catch(() => {});
+				}
+			}
+			this.headlessUserAgent = headedUserAgent(version);
+		} catch (error) {
+			console.error(`[${nowIso()}] [INIT] Could not derive a headed user agent for headless mode: ${error.message}`);
+			return undefined;
+		}
+
+		if (this.headlessUserAgent) {
+			console.log(`[${nowIso()}] [INIT] Headless user agent: ${this.headlessUserAgent}`);
+		}
+		return this.headlessUserAgent;
+	}
+
 	async init() {
 		try {
 			if (!this.incognito) {
@@ -1073,19 +1126,24 @@ export class AiModeClient {
 				args: ['--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage']
 			};
 
-			if (this.userAgent) {
-				contextOptions.userAgent = this.userAgent;
-			}
-
 			if (this.incognito) {
 				// A non-persistent context lives only in memory: no cookies or login are
 				// read from or written to disk, and everything is gone when the server stops.
 				const { headless, args, channel, ignoreDefaultArgs, ...newContextOptions } = contextOptions;
 
 				this.browser = await chromium.launch({ headless, args, channel, ignoreDefaultArgs });
+				const userAgent = await this.resolveUserAgent({ headless, args, channel, ignoreDefaultArgs }, this.browser);
+				if (userAgent) newContextOptions.userAgent = userAgent;
 				this.context = await this.browser.newContext(newContextOptions);
 				console.log(`[${nowIso()}] [INIT] Incognito mode: temporary profile, you will not be signed in to Google.`);
 			} else {
+				const userAgent = await this.resolveUserAgent({
+					headless: this.headless,
+					args: contextOptions.args,
+					channel: this.channel,
+					ignoreDefaultArgs: contextOptions.ignoreDefaultArgs
+				});
+				if (userAgent) contextOptions.userAgent = userAgent;
 				this.context = await chromium.launchPersistentContext(
 					this.userDataDir,
 					contextOptions

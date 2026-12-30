@@ -1,7 +1,7 @@
 {
   "host": "127.0.0.1",
   "port": 8089,
-  "defaultModel": "copilot",
+  "defaultModel": "google-ai-mode",
   "unknownModelPolicy": "default",
   "aliases": {},
   "instructions": "",
